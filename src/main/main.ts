@@ -25,7 +25,8 @@ let mainWindow: BrowserWindow | null = null;
 // Windows taskbar/desktop grouping key. Must match appId so the pinned icon and
 // the taskbar show the Noxara logo instead of Electron's default.
 app.setName("Noxara Launcher");
-app.setAppUserModelId("dev.noxara.launcher");
+// While developing it gets its own, or Windows shows the icon of the installed version.
+app.setAppUserModelId(app.isPackaged ? "dev.noxara.launcher" : "dev.noxara.launcher.test");
 
 // With Settings → "Close on launch" the launcher window closes as soon as the game
 // starts, but the app process (and the noxara-core sidecar that supervises the game)

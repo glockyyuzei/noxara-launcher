@@ -43,7 +43,7 @@ describe("Discord IPC lifecycle", () => {
     ready(second);
     const sent = JSON.parse(second.frames[1].subarray(8).toString());
     expect(sent.args.activity.timestamps.start).toBe(123456);
-    expect(sent.args.activity).toMatchObject({ details: "Minecraft", state: "Singleplayer" });
+    expect(sent.args.activity).toMatchObject({ details: "Singleplayer", state: "Minecraft" });
     discordRpc.setEnabled(false);
     vi.advanceTimersByTime(60000);
     expect(second.writable).toBe(false);
@@ -73,20 +73,20 @@ describe("Discord outbound privacy boundary", () => {
     const hostile = {
       place: "server", server: "192.168.1.20:25565", state: "10.0.0.7", details: "203.0.113.1", largeText: "::1", largeImage: "http://127.0.0.1/icon",
       party: { id: "192.168.1.20" }, secrets: { join: "192.168.1.20" }, buttons: [{ label: "Join", url: "http://192.168.1.20" }],
-      metadata: { address: "::1" }, minecraftVersion: "192.168.1.20", loader: "private.example.com", start: 1234, pictures: true,
+      metadata: { address: "::1" }, dimension: "10.0.0.7", mode: "constructor", day: "203.0.113.1", minecraftVersion: "192.168.1.20", loader: "private.example.com", start: 1234, pictures: true,
     } as unknown as DiscordActivity;
     const json = JSON.stringify(buildPresencePayload(hostile));
     for (const value of ["192.168.1.20", "203.0.113.1", "::1", "127.0.0.1", "10.0.0.7", "party", "secrets", "metadata", "Join", "private"]) expect(json).not.toContain(value);
-    expect(buildPresencePayload(hostile)).toMatchObject({ details: "Minecraft", state: "Playing multiplayer" });
+    expect(buildPresencePayload(hostile)).toMatchObject({ details: "On a server", state: "Minecraft" });
   });
   it("shows only the domain of a server", () => {
-    expect(buildPresencePayload({ place: "server", server: "PLAY.Example.COM:25565/path" }).state).toBe("Playing on play.example.com");
-    expect(buildPresencePayload({ place: "server", server: "play.example.com", hideServer: true }).state).toBe("Playing multiplayer");
+    expect(buildPresencePayload({ place: "server", server: "PLAY.Example.COM:25565/path" }).details).toBe("On play.example.com");
+    expect(buildPresencePayload({ place: "server", server: "play.example.com", hideServer: true }).details).toBe("On a server");
   });
   it("names the version, and the loader or the client", () => {
-    expect(buildPresencePayload({ place: "game", minecraftVersion: "1.21.1", loader: "neoforge" }).details).toBe("Minecraft 1.21.1 • NeoForge");
-    expect(buildPresencePayload({ place: "game", minecraftVersion: "1.21.1", loader: "vanilla" }).details).toBe("Minecraft 1.21.1");
-    expect(buildPresencePayload({ place: "game", minecraftVersion: "26.3", loader: "vanilla", client: true }).details).toBe("Minecraft 26.3 • Noxara Client");
+    expect(buildPresencePayload({ place: "game", minecraftVersion: "1.21.1", loader: "neoforge" }).state).toBe("Minecraft 1.21.1 • NeoForge");
+    expect(buildPresencePayload({ place: "game", minecraftVersion: "1.21.1", loader: "vanilla" }).state).toBe("Minecraft 1.21.1");
+    expect(buildPresencePayload({ place: "game", minecraftVersion: "26.3", loader: "fabric", client: true })).toMatchObject({ name: "Noxara Client", state: "Minecraft 26.3" });
   });
   it("shows nothing for an unknown place", () => {
     expect(buildPresencePayload({ place: "constructor" as never })).toEqual({});

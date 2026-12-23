@@ -27,7 +27,7 @@ import net.minecraft.world.entity.player.Input;
 public final class Tweaks {
     /** Reads the true time of the world, also while Time Changer shows another one. */
     static boolean raw;
-    static long realTime(ClientLevel level) { raw = true; try { return level.getOverworldClockTime(); } finally { raw = false; } }
+    public static long realTime(ClientLevel level) { raw = true; try { return level.getOverworldClockTime(); } finally { raw = false; } }
 
     // ---- PvP ----
     public static final class HitColor extends Mod {

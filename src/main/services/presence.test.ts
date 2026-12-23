@@ -54,87 +54,98 @@ describe("PresenceController", () => {
   it("goes from the launcher into the game and back", () => {
     presence.start();
     expect(target.enabled).toBe(true);
-    expect(shown(target)).toMatchObject({ details: "In the launcher", status_display_type: 0 });
+    expect(shown(target)).toMatchObject({ name: "Noxara", details: "On the home island", state: "Choosing the next world", status_display_type: 0 });
     presence.onLaunchStart("a", { ...info(), minecraftVersion: "26.3", loader: "fabric", client: true });
-    expect(shown(target)).toMatchObject({ details: "Minecraft 26.3 • Noxara Client", state: "Starting the game", status_display_type: 2 });
+    expect(shown(target)).toMatchObject({ name: "Noxara Client", details: "Flying to Minecraft 26.3", state: "Taking off", status_display_type: 2 });
     expect(shown(target).timestamps).toBeUndefined();
     presence.onGameStarted("a");
-    expect(shown(target)).toMatchObject({ details: "Minecraft 26.3 • Noxara Client", state: "Playing", timestamps: { start: target.last!.start } });
-    presence.onPlace("a", "menu"); expect(shown(target).state).toBe("In the menus");
-    presence.onPlace("a", "world"); expect(shown(target).state).toBe("Singleplayer");
+    expect(shown(target)).toMatchObject({ details: "In the game", state: "Minecraft 26.3", timestamps: { start: target.last!.start } });
+    presence.onPlace("a", { place: "menu" }); expect(shown(target).details).toBe("At the main menu");
+    presence.onPlace("a", { place: "world", dimension: "nether", night: true, mode: "survival", day: 12 }); expect(shown(target)).toMatchObject({ details: "Survival in the Nether", state: "Day 12 • Minecraft 26.3" });
     presence.onGameExited("a");
-    expect(shown(target).details).toBe("In the launcher");
+    expect(shown(target).details).toBe("On the home island");
   });
 
   it("never shows the name of an instance", () => {
     presence.start(); play("a", { instanceName: "My Secret Modpack", loader: "forge" });
     expect(JSON.stringify(target.activities.map(buildPresencePayload))).not.toContain("Secret");
-    expect(shown(target).details).toBe("Minecraft 1.21 • Forge");
+    expect(shown(target).state).toBe("Minecraft 1.21 • Forge");
   });
 
   it("shows a server only when the game says the player is on it", () => {
     presence.start(); play("a", { server: "play.hypixel.net" });
     presence.onServerTried("a", "play.hypixel.net");
-    expect(shown(target).state).toBe("Playing");
-    presence.onPlace("a", "server");
-    expect(shown(target).state).toBe("Playing on play.hypixel.net");
+    expect(shown(target).details).toBe("In the game");
+    presence.onPlace("a", { place: "server" });
+    expect(shown(target).details).toBe("On play.hypixel.net");
     presence.onServerDisconnected("a");
-    expect(shown(target).state).toBe("In the menus");
+    expect(shown(target).details).toBe("At the main menu");
     // Back on a server without a known address: the old one must not come back.
-    presence.onPlace("a", "server");
-    expect(shown(target).state).toBe("Playing multiplayer");
+    presence.onPlace("a", { place: "server" });
+    expect(shown(target).details).toBe("On a server");
   });
 
   it("hides IPs and follows the privacy setting at once", () => {
-    presence.start(); play("a"); presence.onServerTried("a", "2001:db8::1"); presence.onPlace("a", "server");
-    expect(shown(target).state).toBe("Playing multiplayer");
-    presence.onPlace("a", "menu"); presence.onServerTried("a", "play.example.com"); presence.onPlace("a", "server");
-    expect(shown(target).state).toBe("Playing on play.example.com");
-    presence.setPrivacy("hide"); expect(shown(target).state).toBe("Playing multiplayer");
+    presence.start(); play("a"); presence.onServerTried("a", "2001:db8::1"); presence.onPlace("a", { place: "server" });
+    expect(shown(target).details).toBe("On a server");
+    presence.onPlace("a", { place: "menu" }); presence.onServerTried("a", "play.example.com"); presence.onPlace("a", { place: "server" });
+    expect(shown(target).details).toBe("On play.example.com");
+    presence.setPrivacy("hide"); expect(shown(target).details).toBe("On a server");
     presence.setPrivacy("disabled"); expect(target.enabled).toBe(false);
     presence.start(); expect(target.enabled).toBe(false);
   });
 
   it("follows the game that started last, and keeps the time of the other one", () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
-    presence.start(); play("a"); presence.onServerTried("a", "a.example.com"); presence.onPlace("a", "server");
+    presence.start(); play("a"); presence.onServerTried("a", "a.example.com"); presence.onPlace("a", { place: "server" });
     clock.mockReturnValue(5000);
     presence.onGameStarted("a"); // said twice
-    play("b"); presence.onPlace("b", "world");
-    expect(shown(target)).toMatchObject({ state: "Singleplayer", timestamps: { start: 5000 } });
+    play("b"); presence.onPlace("b", { place: "world" });
+    expect(shown(target)).toMatchObject({ details: "Singleplayer", timestamps: { start: 5000 } });
     presence.onGameExited("b");
-    expect(shown(target)).toMatchObject({ state: "Playing on a.example.com", timestamps: { start: 1000 } });
+    expect(shown(target)).toMatchObject({ details: "On a.example.com", timestamps: { start: 1000 } });
   });
 
   it("goes back when a start fails, but only for that instance", () => {
     presence.start(); presence.onLaunchStart("a", { ...info(), loader: "fabric" }); presence.onLaunchStart("b", info());
-    presence.onLaunchFailed("c"); expect(shown(target)).toMatchObject({ details: "Minecraft 1.21", state: "Starting the game" });
-    presence.onLaunchFailed("b"); expect(shown(target).details).toBe("Minecraft 1.21 • Fabric");
-    presence.onLaunchFailed("a"); expect(shown(target).details).toBe("In the launcher");
+    presence.onLaunchFailed("c"); expect(shown(target)).toMatchObject({ details: "Flying to Minecraft 1.21", state: "Taking off" });
+    presence.onLaunchFailed("b"); expect(shown(target).details).toBe("Flying to Minecraft 1.21");
+    presence.onLaunchFailed("a"); expect(shown(target).details).toBe("On the home island");
   });
 
   it("sends nothing while it is off, and remembers what happened", () => {
     presence.onLaunchStart("a", info()); expect(target.calls).toBe(0);
     presence.start(); presence.stop(); const calls = target.calls;
     presence.onGameStarted("a"); expect(target.calls).toBe(calls);
-    presence.start(); expect(shown(target)).toMatchObject({ details: "Minecraft 1.21", state: "Playing" });
+    presence.start(); expect(shown(target)).toMatchObject({ details: "In the game", state: "Minecraft 1.21" });
   });
 
   it("uses pictures and the button only when the website has them", async () => {
     presence.start(); await Promise.resolve(); await Promise.resolve();
     expect(shown(target).assets).toBeUndefined(); expect(shown(target).buttons).toBeUndefined();
     online = true; presence.stop(); presence.start(); await new Promise((r) => setTimeout(r, 0));
-    expect(shown(target).assets).toEqual({ large_image: "https://noxara-launcher.vercel.app/discord/launcher.png", large_text: "Noxara Launcher", large_url: "https://noxara-launcher.vercel.app" });
-    play("a"); presence.onPlace("a", "world");
-    expect(shown(target).assets).toMatchObject({ large_image: "https://noxara-launcher.vercel.app/discord/world.png", large_text: "Singleplayer", small_image: "https://noxara-launcher.vercel.app/discord/noxara.png" });
-    expect(shown(target).buttons).toEqual([{ label: "Get Noxara", url: "https://noxara-launcher.vercel.app" }]);
+    expect(shown(target).assets).toEqual({ large_image: "https://noxara-launcher.vercel.app/discord/v2/launcher.webp", large_text: "Noxara Launcher", large_url: "https://noxara-launcher.vercel.app" });
+    play("a"); presence.onPlace("a", { place: "world" });
+    expect(shown(target).assets).toMatchObject({ large_image: "https://noxara-launcher.vercel.app/discord/v2/day.webp", large_text: "The Overworld by day", small_image: "https://noxara-launcher.vercel.app/discord/v2/logo.png" });
+    expect(shown(target).buttons).toEqual([{ label: "Get Noxara", url: "https://noxara-launcher.vercel.app" }, { label: "See the cloaks", url: "https://noxara-launcher.vercel.app/wardrobe" }]);
+  });
+});
+
+describe("the island follows the player", () => {
+  const picture = (a: DiscordActivity) => /([a-z]+)\.webp$/.exec((buildPresencePayload({ ...a, pictures: true }).assets as { large_image: string }).large_image)![1];
+  it("matches the place", () => {
+    expect(picture({ place: "world", dimension: "overworld", night: false })).toBe("day"); expect(picture({ place: "world", dimension: "overworld", night: true })).toBe("night");
+    expect(picture({ place: "world", dimension: "nether" })).toBe("nether"); expect(picture({ place: "server", dimension: "end" })).toBe("end"); expect(picture({ place: "server", dimension: "overworld" })).toBe("server");
+    expect(picture({ place: "world", dimension: "other" })).toBe("game"); expect(picture({ place: "launcher" })).toBe("launcher");
   });
 });
 
 describe("parsePlace", () => {
-  it("only knows the three places", () => {
-    expect(parsePlace("[12:00:00] [Render thread/INFO]: [STDOUT]: @noxara at world")).toBe("world");
-    expect(parsePlace("@noxara at server")).toBe("server");
+  it("reads the place, and nothing that is not on the list", () => {
+    expect(parsePlace("[12:00:00] [Render thread/INFO]: [STDOUT]: @noxara at world nether night survival 12")).toEqual({ place: "world", dimension: "nether", night: true, mode: "survival", day: 12 });
+    expect(parsePlace("@noxara at world mybase night survival 12")).toBeNull();
+    expect(parsePlace("[12:00:00] [Render thread/INFO]: [STDOUT]: @noxara at world")).toEqual({ place: "world" });
+    expect(parsePlace("@noxara at server")).toEqual({ place: "server" });
     expect(parsePlace("[12:00:00] [Render thread/INFO]: [CHAT] <Steve> @noxara at server")).toBeNull();
     expect(parsePlace("@noxara at home")).toBeNull();
   });

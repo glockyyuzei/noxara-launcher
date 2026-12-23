@@ -2,12 +2,14 @@ package dev.noxara.client;
 
 import dev.noxara.client.gfx.Ui;
 import dev.noxara.client.mods.Mods;
+import dev.noxara.client.mods.Tweaks;
 import dev.noxara.core.Store;
 import java.io.IOException;
 import java.nio.file.Path;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
+import net.minecraft.world.level.Level;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -21,7 +23,7 @@ public final class Noxara implements ClientModInitializer {
     public static final String VERSION = FabricLoader.getInstance().getModContainer("noxara").map(m -> m.getMetadata().getVersion().getFriendlyString()).orElse("dev");
     private static Store store;
     private static boolean ready;
-    private static long saveAt; private static String place = "";
+    private static long saveAt; private static String place = ""; private static int ticks;
 
     @Override public void onInitializeClient() {
         // One settings file for every instance. The launcher says where, else it stays in the game folder.
@@ -43,13 +45,20 @@ public final class Noxara implements ClientModInitializer {
     /** Called 20 times a second. */
     public static void tick(Minecraft game) {
         if (!ready && game.isGameLoadFinished()) { ready = true; System.out.println("@noxara ready " + VERSION + " " + (CLIENT ? "client" : "look")); }
-        // Discord in the launcher shows this. Only the kind of place, never a name or an address.
-        String now = game.level == null ? "menu" : game.getSingleplayerServer() != null ? "world" : "server"; if (ready && !now.equals(place)) System.out.println("@noxara at " + (place = now));
+        if (ready && (game.level == null) != place.equals("menu") || ready && ++ticks % 20 == 0) { String now = where(game); if (!now.equals(place)) System.out.println("@noxara at " + (place = now)); }
         if (saveAt != 0 && System.currentTimeMillis() > saveAt) write();
         if (!CLIENT) return;
         Keybinds.tick(game);
         Players.tick(game);
         if (game.player != null) Mods.tick(game);
+    }
+
+    /** Discord in the launcher shows this. Only the kind of place, never a name or an address. For example "world nether night survival 12". */
+    private static String where(Minecraft game) {
+        if (game.level == null) return "menu";
+        boolean own = game.getSingleplayerServer() != null; var in = game.level.dimension(); long time = Tweaks.realTime(game.level); var mode = game.gameMode == null ? null : game.gameMode.getPlayerMode();
+        String dimension = in == Level.OVERWORLD ? "overworld" : in == Level.NETHER ? "nether" : in == Level.END ? "end" : "other";
+        return (own ? "world " : "server ") + dimension + (Math.floorMod(time, 24000L) < 13000 ? " day " : " night ") + (game.level.getLevelData().isHardcore() ? "hardcore" : mode == null ? "survival" : mode.getName()) + " " + (own ? time / 24000 : 0);
     }
 
     public static Ui ui(net.minecraft.client.gui.GuiGraphicsExtractor g) { return new Ui(g, Mods.LOOK.menuSize.get() / 100); }

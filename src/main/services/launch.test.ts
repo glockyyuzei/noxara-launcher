@@ -59,7 +59,7 @@ describe("game output presence", () => {
     say("[12:00:00] [Render thread/INFO]: [CHAT] <Steve> @noxara at server"); say("[12:00:00] [Render thread/INFO]: [CHAT] Connecting to bad.example.com");
     expect(presence.onPlace).not.toHaveBeenCalled(); expect(presence.onServerTried).not.toHaveBeenCalled();
     say("[12:00:00] [Render thread/INFO]: [STDOUT]: @noxara at world");
-    expect(presence.onPlace).toHaveBeenCalledWith("instance", "world");
+    expect(presence.onPlace).toHaveBeenCalledWith("instance", { place: "world" });
   });
 
   it("continues clearing server presence on disconnect", () => {

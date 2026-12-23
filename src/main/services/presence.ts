@@ -1,19 +1,18 @@
 /**
  * Decides what Discord shows. This is the only module that does; the renderer never talks to Discord.
  *
- *   Noxara is open             -> "In the launcher"
- *   an instance starts         -> "Minecraft 26.3 • Noxara Client", "Starting the game"
- *   the game runs              -> the same first line, and below it where the player is
+ *   Noxara is open             -> "On the home island"
+ *   an instance starts         -> "Flying to Minecraft 26.3"
+ *   the game runs              -> "Survival in the Nether", "Day 12 • Minecraft 26.3", with an island that matches
  *   the game closed            -> back to the launcher, or to another game that still runs
  *
- * Where the player is comes from Noxara inside the game (it writes "@noxara at world"). A "Connecting to" line
- * alone is only an attempt. Without Noxara in the game (Forge, old versions) the second line just says "Playing".
+ * Where the player is comes from Noxara inside the game (it writes "@noxara at world ..."). A "Connecting to" line
+ * alone is only an attempt. Without Noxara in the game (Forge, old versions) it just says "In the game".
  * Nothing here throws: without Discord it only keeps its lists.
  */
-import { discordRpc, type DiscordActivity, type Place } from "./discord-rpc";
+import { PICTURES, discordRpc, type DiscordActivity, type Dimension, type Mode, type Place, type Spot } from "./discord-rpc";
 import { rememberServerAddress } from "../../shared/privacy";
 import type { DiscordServerPrivacy } from "../../shared/types/ipc";
-import { NOXARA_SITE } from "../../shared/constants/site";
 
 /** The slice of the Discord client the controller needs — injected so tests can use a
  * fake instead of touching a real socket. */
@@ -47,7 +46,7 @@ export class PresenceController {
   private privacy: DiscordServerPrivacy = "domain";
   private launching = new Map<string, LaunchSessionInfo>();
   private sessions = new Map<string, RunningSession>();
-  private places = new Map<string, Place>();
+  private places = new Map<string, Spot>();
   /** The last address the game tried to reach, per instance. Only shown once the game says it is on a server. */
   private tried = new Map<string, string>();
   private readonly opened = Date.now();
@@ -115,16 +114,16 @@ export class PresenceController {
   }
 
   /** Noxara in the game said where the player is. */
-  onPlace(instanceId: string, place: Place): void {
-    if (this.places.get(instanceId) === place) return;
-    this.places.set(instanceId, place);
-    if (place !== "server") this.tried.delete(instanceId);
+  onPlace(instanceId: string, spot: Spot): void {
+    if (JSON.stringify(this.places.get(instanceId)) === JSON.stringify(spot)) return;
+    this.places.set(instanceId, spot);
+    if (spot.place !== "server") this.tried.delete(instanceId);
     this.refresh();
   }
 
   /** The connection was lost. The game shows a message for it, so the player is in the menus. */
   onServerDisconnected(instanceId: string): void {
-    if (this.places.get(instanceId) === "server") this.onPlace(instanceId, "menu");
+    if (this.places.get(instanceId)?.place === "server") this.onPlace(instanceId, { place: "menu" });
   }
 
   /** Minecraft exited — return to the launcher presence (or another running session). */
@@ -160,7 +159,7 @@ export class PresenceController {
     const session = [...this.sessions.values()].pop();
     if (!session) return { place: "launcher", start: this.opened };
     return {
-      place: this.places.get(session.instanceId) ?? "game",
+      ...(this.places.get(session.instanceId) ?? { place: "game" }),
       ...about(session.info),
       server: this.tried.get(session.instanceId),
       hideServer: this.privacy !== "domain",
@@ -173,13 +172,17 @@ const about = (i: LaunchSessionInfo) => ({ minecraftVersion: i.minecraftVersion,
 
 /** The pictures are on the website. As long as it is not online with them, Discord gets the texts only. */
 async function picturesOnline(): Promise<boolean> {
-  const res = await fetch(`${NOXARA_SITE}/discord/launcher.png`, { method: "HEAD", redirect: "error", signal: AbortSignal.timeout(8000) });
-  return res.ok && res.headers.get("content-type") === "image/png";
+  const res = await fetch(`${PICTURES}/launcher.webp`, { method: "HEAD", redirect: "error", signal: AbortSignal.timeout(8000) });
+  return res.ok && res.headers.get("content-type") === "image/webp";
 }
 
-/** "@noxara at menu", "world" or "server", written by Noxara in the game. The start is checked, so a chat message can't say it. */
-export function parsePlace(line: string): Place | null {
-  return (/(?:^|\[STDOUT\]: )@noxara at (menu|world|server)\s*$/.exec(line)?.[1] as Place | undefined) ?? null;
+const AT = /(?:^|\[STDOUT\]: )@noxara at (menu|world|server)(?: (overworld|nether|end|other) (day|night) (survival|creative|adventure|spectator|hardcore) (\d{1,6}))?\s*$/;
+/** Written by Noxara in the game, like "@noxara at world nether night survival 12". The start is checked, so a chat message can't say it. */
+export function parsePlace(line: string): Spot | null {
+  const m = AT.exec(line);
+  if (!m) return null;
+  const place = m[1] as Place;
+  return m[2] ? { place, dimension: m[2] as Dimension, night: m[3] === "night", mode: m[4] as Mode, day: Number(m[5]) } : { place };
 }
 
 export const presence = new PresenceController();

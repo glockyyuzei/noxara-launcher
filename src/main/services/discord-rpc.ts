@@ -47,9 +47,12 @@ enum Opcode {
 
 /** Where the player is. "game" means the game runs, but nothing said where. */
 export type Place = "launcher" | "starting" | "game" | "menu" | "world" | "server";
+export type Dimension = "overworld" | "nether" | "end" | "other";
+export type Mode = "survival" | "creative" | "adventure" | "spectator" | "hardcore";
+/** What Noxara in the game says about the place. Only words from these lists and the number of the day. */
+export interface Spot { place: Place; dimension?: Dimension; night?: boolean; mode?: Mode; day?: number }
 /** What Discord may know. The texts are made here in buildPresencePayload, so nobody can pass one in. */
-export interface DiscordActivity {
-  place?: Place;
+export interface DiscordActivity extends Partial<Spot> {
   minecraftVersion?: string;
   loader?: string;
   /** Started with Noxara Client. */
@@ -73,37 +76,56 @@ export function minecraftSessionLabel(activity: Pick<DiscordActivity, "minecraft
   return version ? `${version}${loader ? ` • ${loader}` : ""}` : "Minecraft";
 }
 
-const PICTURES = `${NOXARA_SITE}/discord`;
-const HOVER: Record<Place, string> = { launcher: "In the launcher", starting: "Starting", game: "Playing", menu: "In the menus", world: "Singleplayer", server: "Multiplayer" };
+/** Small moving islands. A new set gets a new folder, because Discord keeps a picture by its address. */
+export const PICTURES = `${NOXARA_SITE}/discord/v2`;
+const DIMENSIONS: Record<Dimension, string> = { overworld: "the Overworld", nether: "the Nether", end: "the End", other: "another dimension" };
+const MODES: Record<Mode, string> = { survival: "Survival", creative: "Building", adventure: "Adventure", spectator: "Watching", hardcore: "Hardcore" };
+const from = <T,>(list: Record<string, T>, key: unknown): T | undefined => (typeof key === "string" && Object.hasOwn(list, key) ? list[key] : undefined);
+
+/** The island follows the player: day and night, the Nether, the End. Returns the picture and the text for the mouse. */
+function islandFor(activity: DiscordActivity): [string, string] {
+  const { place, dimension, night } = activity;
+  if (place === "launcher") return ["launcher", "Noxara Launcher"];
+  if (place === "starting") return ["starting", "On the way"];
+  if (place === "menu") return ["menu", "Main menu"];
+  if (dimension === "nether") return ["nether", "The Nether"];
+  if (dimension === "end") return ["end", "The End"];
+  if (place === "server") return ["server", "Multiplayer"];
+  if (place === "world" && dimension !== "other") return night ? ["night", "The Overworld at night"] : ["day", "The Overworld by day"];
+  return ["game", "Minecraft"];
+}
 
 /** Final allowlist: fixed texts, a checked version, a known loader and a checked domain. Never names, paths, party info or join secrets. */
 export function buildPresencePayload(activity: DiscordActivity): Record<string, unknown> {
   const place = activity.place;
-  if (!place || !Object.hasOwn(HOVER, place)) return {};
+  if (place !== "launcher" && place !== "starting" && place !== "game" && place !== "menu" && place !== "world" && place !== "server") return {};
   const [version, loader] = minecraftSessionLabel(activity).split(" • ");
-  const game = version === "Minecraft" ? "Minecraft" : `Minecraft ${version}`;
-  const kind = activity.client === true ? "Noxara Client" : loader && loader !== "Vanilla" ? loader : null;
-  const details = place === "launcher" ? "In the launcher" : kind ? `${game} • ${kind}` : game;
-  const state = place === "launcher" ? "Picking what to play"
-    : place === "starting" ? "Starting the game"
-    : place === "menu" ? "In the menus"
-    : place === "world" ? "Singleplayer"
-    : place === "server" ? discordServerLabel(activity.server, activity.hideServer ? "hide" : "domain")
-    : "Playing";
-  const start = activity.start, picture = activity.pictures === true;
+  const client = activity.client === true, game = version === "Minecraft" ? "Minecraft" : `Minecraft ${version}`;
+  const label = !client && loader && loader !== "Vanilla" ? `${game} • ${loader}` : game;
+  const where = from(DIMENSIONS, activity.dimension), mode = from(MODES, activity.mode), day = activity.day;
+  const days = typeof day === "number" && Number.isInteger(day) && day > 0 && day < 1_000_000 ? `Day ${day}` : null;
+  const server = discordServerLabel(activity.server, activity.hideServer ? "hide" : "domain");
+  const [details, state] = place === "launcher" ? ["On the home island", "Choosing the next world"]
+    : place === "starting" ? [`Flying to ${game}`, "Taking off"]
+    : place === "menu" ? ["At the main menu", label]
+    : place === "world" ? [where && mode ? `${mode} in ${where}` : "Singleplayer", days ? `${days} • ${label}` : label]
+    : place === "server" ? [server.startsWith("Playing on ") ? server.replace("Playing on", "On") : "On a server", activity.dimension === "nether" || activity.dimension === "end" ? `In ${where} • ${label}` : label]
+    : ["In the game", label];
+  const start = activity.start, [picture, hover] = islandFor(activity);
   return {
     type: 0,
-    // The member list then says "Minecraft 26.3" and not only the name of the launcher.
+    name: client ? "Noxara Client" : "Noxara",
+    // The member list then says what the player does and not only the name of the launcher.
     status_display_type: place === "launcher" ? 0 : 2,
     details, state,
     ...(typeof start === "number" && Number.isFinite(start) && start > 0 ? { timestamps: { start } } : {}),
-    ...(picture ? {
+    ...(activity.pictures === true ? {
       assets: {
-        // The logo in the launcher. In the game an island for each place, with the logo in its corner.
-        large_image: `${PICTURES}/${place}.png`, large_text: place === "launcher" ? "Noxara Launcher" : HOVER[place], large_url: NOXARA_SITE,
-        ...(place === "launcher" ? {} : { small_image: `${PICTURES}/noxara.png`, small_text: "Noxara Launcher" }),
+        large_image: `${PICTURES}/${picture}.webp`, large_text: hover, large_url: NOXARA_SITE,
+        // The launcher already shows the logo in the big picture.
+        ...(place === "launcher" ? {} : { small_image: `${PICTURES}/logo.png`, small_text: "Noxara Launcher", small_url: NOXARA_SITE }),
       },
-      buttons: [{ label: "Get Noxara", url: NOXARA_SITE }],
+      buttons: [{ label: "Get Noxara", url: NOXARA_SITE }, { label: "See the cloaks", url: `${NOXARA_SITE}/wardrobe` }],
     } : {}),
   };
 }
@@ -112,6 +134,7 @@ class DiscordRpcClient {
   private socket: net.Socket | null = null;
   private enabled = false;
   private ready = false;
+  private accepted: boolean | null = null;
   private buffer = Buffer.alloc(0);
   private retryTimer: NodeJS.Timeout | null = null;
   private retryMs = BASE_RETRY_MS;
@@ -230,11 +253,19 @@ class DiscordRpcClient {
   private handleFrame(socket: net.Socket, opcode: number, payload: Buffer): void {
     switch (opcode) {
       case Opcode.Frame: {
-        let msg: { cmd?: string; evt?: string } | null = null;
+        let msg: { cmd?: string; evt?: string; data?: { code?: unknown; message?: unknown; assets?: { large_image?: unknown } } | null } | null = null;
         try {
           msg = JSON.parse(payload.toString("utf8"));
         } catch {
           return; // malformed frame — ignore, Discord is still fine
+        }
+        // Discord says no by answering, not by closing. Without this line a refused status would go unnoticed.
+        if (msg?.evt === "ERROR") {
+          logger.warn("[discord] refused the status", { code: Number(msg.data?.code) || 0, message: String(msg.data?.message ?? "").slice(0, 300) });
+        } else if (msg?.cmd === "SET_ACTIVITY" && msg.data) {
+          const picture = typeof msg.data.assets?.large_image === "string";
+          if (picture !== this.accepted) logger.info("[discord] shows the status", { picture });
+          this.accepted = picture;
         }
         if (msg?.cmd === "DISPATCH" && msg.evt === "READY") {
           this.ready = true;
