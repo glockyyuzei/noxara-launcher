@@ -80,6 +80,22 @@ export function assertWithin(base: string, candidate: string): string {
   return resolvedCandidate;
 }
 
+/**
+ * Checks a relative path from a pack's file list and returns it with "/" separators, or
+ * null when it could leave the folder or means something special on Windows. Same rules
+ * as paths.rs in noxara-core.
+ */
+export function safeRelativePath(raw: unknown): string | null {
+  if (typeof raw !== "string" || raw.length > 400) return null;
+  const parts = raw.split(/[\\/]/).filter((p, i) => !(p === "." && i === 0));
+  if (parts.length === 0) return null;
+  for (const part of parts) {
+    if (!part || part === ".." || /[<>:"|?*\x00-\x1f]/.test(part) || /[. ]$/.test(part)) return null;
+    if (/^(con|prn|aux|nul|com\d|lpt\d)\s*(\.|$)/i.test(part)) return null;
+  }
+  return parts.join("/");
+}
+
 /** Sanitizes a user-supplied instance name into a safe directory-name fragment. */
 export function slugifyInstanceName(name: string): string {
   const slug = name

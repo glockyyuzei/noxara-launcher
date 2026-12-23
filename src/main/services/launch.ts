@@ -9,32 +9,35 @@
 import path from "node:path";
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
+import { earlierGames, stopEarlierGame } from "./running-games";
 import { coreBridge, type CoreBridgeError } from "./core-bridge";
 import { getDb } from "./database";
 import { getActiveAccount, resolveMinecraftSession } from "./accounts";
 import { carrySkinIntoInstance } from "./skins";
 import { getSettings } from "./settings";
-import { detectJava, ensureJavaRuntime } from "./java";
+import { detectJava, ensureJavaRuntime, testJavaPath } from "./java";
 import { ensureVersionAssetsAndLibraries } from "./game-files";
 import { getFabricVersionDetail } from "./fabric";
 import { getQuiltVersionDetail } from "./quilt";
 import { installForge } from "./forge";
 import { installNeoForge } from "./neoforge";
 import { listInstances } from "./instances";
+import { clientExit, clientOutput, prepareClient } from "./client";
 import { startActivity, updateActivity, progressActivity, succeedActivity, failActivity } from "./activity";
 import {
   presence,
-  extractServerAddress,
-  parseServerConnect,
+  extractServerAddress, parsePlace, parseServerConnect,
   isServerDisconnect,
 } from "./presence";
-import { findServerByAddress } from "./servers";
+import { mojangJavaOptions } from "./java-options";
 import { logger } from "./logger";
 import type { GameOutputPayload } from "../../shared/types/ipc";
 
 /** Maps an instance id to the activity that represents its launch, so game.started
  * can flip it to Completed exactly when the JVM actually comes up. */
 const launchActivityByInstance = new Map<string, string>();
+const launchRequests = new Set<string>();
+const runningInstances = new Set<string>();
 
 /** Instance ids the user explicitly stopped via killInstance. A killed process exits
  * non-zero, which the core reports as `crashed: true` — but an intentional stop is not
@@ -43,13 +46,13 @@ const launchActivityByInstance = new Map<string, string>();
 const userStoppedInstances = new Set<string>();
 
 /** Records that the user asked to stop this instance (called by killInstance). */
-export function markUserStopped(instanceId: string): void {
+function markUserStopped(instanceId: string): void {
   userStoppedInstances.add(instanceId);
 }
 
 /** True if `instanceId` was intentionally stopped (does not consume the marker —
  * the renderer forwarder in handlers.ts consumes it via takeUserStopped). */
-export function isUserStopped(instanceId: string): boolean {
+function isUserStopped(instanceId: string): boolean {
   return userStoppedInstances.has(instanceId);
 }
 
@@ -59,6 +62,7 @@ export function takeUserStopped(instanceId: string): boolean {
 }
 
 coreBridge.on("game.started", (p: { instanceId: string }) => {
+  runningInstances.add(p.instanceId);
   presence.onGameStarted(p.instanceId);
   const activityId = launchActivityByInstance.get(p.instanceId);
   if (activityId) {
@@ -72,47 +76,34 @@ coreBridge.on("game.started", (p: { instanceId: string }) => {
 // Without this, an orphaned "launching" activity would keep the instance looking busy
 // forever even though the process is gone.
 coreBridge.on("game.exit", (p: { instanceId: string; code: number | null; crashed: boolean }) => {
+  runningInstances.delete(p.instanceId);
+  const advice = clientExit(p.instanceId, p.crashed && !isUserStopped(p.instanceId));
+  if (advice) logger.warn("[client] the game closed before the menu showed", { instanceId: p.instanceId });
   presence.onGameExited(p.instanceId);
   const activityId = launchActivityByInstance.get(p.instanceId);
   if (!activityId) return;
   launchActivityByInstance.delete(p.instanceId);
   if (p.crashed && !isUserStopped(p.instanceId)) {
-    failActivity(activityId, "Minecraft closed before it finished starting.");
+    failActivity(activityId, `Minecraft closed before it finished starting.${advice ? ` ${advice}` : ""}`);
   } else {
     succeedActivity(activityId, { description: "Game exited" });
   }
 });
 
-// Watch the live game console so Rich Presence reflects the server the player is
-// ACTUALLY on — whether they launched from the Servers page, an instance page, or
-// joined from inside the game. Minecraft logs "Connecting to <host>" when it dials a
-// server; a disconnect / singleplayer world load clears it. This makes presence work
-// for every launch path instead of only the `--server` game-arg path (which is set
-// just from the Servers page "Play" button).
+// A "Connecting to" log is only an attempt, not proof of a joined session.
+// Without an authoritative join event, console output may clear server presence
+// on disconnect but must not publish the attempted server as connected.
 coreBridge.on("game.output", (p: GameOutputPayload) => {
-  const connect = parseServerConnect(p.line);
-  if (connect) {
-    const saved = findServerByAddress(connect.address, connect.port);
-    presence.onServerConnected(p.instanceId, saved?.name ?? connect.address);
-    return;
-  }
+  clientOutput(p.instanceId, p.line);
+  // Noxara in the game says where the player really is. Then the last address the game tried is the right one.
+  const place = parsePlace(p.line);
+  if (place) return presence.onPlace(p.instanceId, place);
+  const tried = p.line.includes("[CHAT]") ? null : parseServerConnect(p.line);
+  if (tried) return presence.onServerTried(p.instanceId, tried.address);
   if (isServerDisconnect(p.line)) {
     presence.onServerDisconnected(p.instanceId);
   }
 });
-
-/** Turns a raw `--server <address> [--port <port>]` launch into the friendly saved
- * server name (falling back to the address) so presence reads "Hypixel", not
- * "play.hypixel.net". */
-function resolveLaunchServerName(extraGameArgs?: string[]): string | undefined {
-  const address = extractServerAddress(extraGameArgs);
-  if (!address) return undefined;
-  const portIndex = extraGameArgs?.indexOf("--port");
-  const port =
-    portIndex !== undefined && portIndex >= 0 ? Number(extraGameArgs?.[portIndex + 1]) : undefined;
-  const saved = findServerByAddress(address, Number.isInteger(port) && port! > 0 ? port : undefined);
-  return saved?.name ?? address;
-}
 
 async function resolveJavaPath(
   instanceJavaPath: string | null,
@@ -120,21 +111,25 @@ async function resolveJavaPath(
   activityId: string,
   javaComponent: string | null
 ): Promise<string> {
-  if (instanceJavaPath && fs.existsSync(instanceJavaPath)) return instanceJavaPath;
-
   const settings = getSettings();
-  if (!settings.autoDetectJava && settings.defaultJavaPath && fs.existsSync(settings.defaultJavaPath)) {
-    return settings.defaultJavaPath;
+  const explicitPath = instanceJavaPath || (!settings.autoDetectJava ? settings.defaultJavaPath : "");
+  if (explicitPath) {
+    if (!fs.existsSync(explicitPath) || !(await testJavaPath(explicitPath))) {
+      throw new Error(
+        `The selected Java runtime at "${explicitPath}" is missing or not executable. ` +
+          "Choose a working Java executable in the instance or launcher settings."
+      );
+    }
+    return explicitPath;
   }
 
   const installs = await detectJava();
   const exact = installs.find((j) => j.majorVersion === recommendedMajor);
   if (exact) return exact.path;
 
-  const newest = installs.filter((j) => j.majorVersion >= recommendedMajor).sort((a, b) => a.majorVersion - b.majorVersion)[0];
-  if (newest) return newest.path;
-
-  // No compatible Java installed anywhere — automatically install Mojang's official
+  // Newer JVMs are not necessarily compatible with older games/loaders. Install
+  // the requested major rather than treating it as a minimum.
+  // No matching Java installed anywhere — automatically install Mojang's official
   // bundled runtime (same one the vanilla launcher ships) so the user can launch
   // without installing anything. Progress streams under the launch activity.
   progressActivity(activityId, {}, "downloading", { description: `Downloading Java ${recommendedMajor} runtime` });
@@ -151,18 +146,25 @@ async function resolveJavaPath(
   }
 
   throw new Error(
-    `No installed Java runtime satisfies Minecraft's requirement (Java ${recommendedMajor}+). ` +
+    `No installed Java runtime matches Minecraft's requested Java ${recommendedMajor}. ` +
       `Open Java Manager to install one.`
   );
 }
 
-async function resolveAccountForLaunch() {
-  const account = getActiveAccount();
-  if (!account) throw new Error("No active account. Add a Microsoft account or offline profile first.");
-  return resolveMinecraftSession(account.id);
+export async function launchInstance(instanceId: string, extraGameArgs?: string[]): Promise<{ started: boolean }> {
+  if (launchRequests.has(instanceId) || launchActivityByInstance.has(instanceId) || runningInstances.has(instanceId) || earlierGames().includes(instanceId)) {
+    throw new Error("This instance is already launching or running.");
+  }
+  // Reserve synchronously, including the interval before the core reports started.
+  launchRequests.add(instanceId);
+  try {
+    return await prepareAndLaunchInstance(instanceId, extraGameArgs);
+  } finally {
+    launchRequests.delete(instanceId);
+  }
 }
 
-export async function launchInstance(instanceId: string, extraGameArgs?: string[]): Promise<{ started: boolean }> {
+async function prepareAndLaunchInstance(instanceId: string, extraGameArgs?: string[]): Promise<{ started: boolean }> {
   const db = getDb();
   const instance = db.prepare("SELECT * FROM instances WHERE id = ?").get(instanceId) as
     | {
@@ -177,9 +179,13 @@ export async function launchInstance(instanceId: string, extraGameArgs?: string[
         max_ram_mb: number;
         jvm_args: string;
         game_args: string;
+        launch_mode?: "standard" | "client";
       }
     | undefined;
   if (!instance) throw new Error(`instance ${instanceId} not found`);
+  // Capture identity before any downloads/authentication can yield to account switching.
+  const activeAccount = getActiveAccount();
+  if (!activeAccount) throw new Error("No active account. Add a Microsoft account or offline profile first.");
 
   // Rich Presence: show "Launching Minecraft" for the whole (possibly long) pipeline —
   // downloads, loader installs, Java resolution. game.started/game.exit switch it to
@@ -188,7 +194,8 @@ export async function launchInstance(instanceId: string, extraGameArgs?: string[
     instanceName: instance.name,
     minecraftVersion: instance.minecraft_version,
     loader: instance.loader,
-    server: resolveLaunchServerName(extraGameArgs),
+    client: instance.launch_mode === "client",
+    server: extractServerAddress(extraGameArgs),
   });
 
   // The launch activity doubles as the taskId for the file downloads, so the batch
@@ -210,6 +217,7 @@ export async function launchInstance(instanceId: string, extraGameArgs?: string[
   updateActivity(activityId, { cancellable: true });
   launchActivityByInstance.set(instanceId, activityId);
 
+  let launchDispatched = false;
   try {
     const manifest = await coreBridge.call<{ versions: { id: string }[] }>("mojang.getVersionManifest", {
       forceRefresh: false,
@@ -230,7 +238,22 @@ export async function launchInstance(instanceId: string, extraGameArgs?: string[
     const javaComponent =
       (vanillaDetail?.javaVersion as { component?: string } | undefined)?.component ?? null;
 
-    if (instance.loader === "fabric") {
+    // The menus are only a look: when they can't be prepared (no internet, for example), the
+    // game starts as it is. When the player asked for Noxara Client, they get to see the reason.
+    const noxara = async () => {
+      const found = await prepareClient(instance, (description) => progressActivity(activityId, {}, "preparing", { description }));
+      if (!found) return null;
+      // A Vanilla instance gets Fabric for this start only. Its record stays Vanilla.
+      progressActivity(activityId, {}, "preparing", { description: found.mode === "client" ? "Preparing Noxara Client" : "Preparing the Noxara menus" });
+      ({ detail: versionDetail } = await getFabricVersionDetail(instance.minecraft_version, found.fabric));
+      return found;
+    };
+    const client = await noxara().catch((err) => {
+      if (instance.launch_mode === "client") throw err;
+      logger.warn("[client] starting without the Noxara menus", { error: (err as Error).message });
+      return null;
+    });
+    if (instance.loader === "fabric" && !client) {
       if (!instance.loader_version) {
         throw new Error("This instance has no Fabric Loader version recorded — try recreating it.");
       }
@@ -314,7 +337,7 @@ export async function launchInstance(instanceId: string, extraGameArgs?: string[
     progressActivity(activityId, {}, "verifying", { description: "Preparing launch" });
 
     const javaPath = await resolveJavaPath(instance.java_path, recommendedJavaMajor, activityId, javaComponent);
-    const account = await resolveAccountForLaunch();
+    const account = await resolveMinecraftSession(activeAccount.id);
 
     db.prepare("UPDATE instances SET last_played_at = ? WHERE id = ?").run(new Date().toISOString(), instanceId);
 
@@ -323,8 +346,7 @@ export async function launchInstance(instanceId: string, extraGameArgs?: string[
     // file is verified byte-for-byte after the copy and persists in the instance until
     // the next launch overwrites it. Best-effort: a skin problem must never block the
     // game from starting, so a failure here is logged, not thrown.
-    const activeAccount = getActiveAccount();
-    if (activeAccount?.kind === "offline") {
+    if (activeAccount.kind === "offline") {
       const carried = carrySkinIntoInstance(activeAccount.id, instance.instance_dir);
       if (carried.ok) {
         logger.debug("[launch] carried offline skin", { pngPath: carried.pngPath });
@@ -334,12 +356,14 @@ export async function launchInstance(instanceId: string, extraGameArgs?: string[
     }
 
     const settings = getSettings();
+    const ownJava = instance.jvm_args ? instance.jvm_args.split(/\s+/).filter(Boolean) : [];
     // Set the "launching" state BEFORE handing off to the core. Doing it after the
     // await races with game.started (which completes the activity) — if the response
     // and the started event arrive in the same stdout chunk, the activity could be
     // completed first and this later call would (pre-guard) resurrect it into a stuck
     // "launching" state even after the game closed.
     progressActivity(activityId, {}, "launching", { description: "Launching Minecraft" });
+    launchDispatched = true;
     const result = await coreBridge.call<{ started: boolean }>("launch.start", {
       instance: {
         instance_id: instance.id,
@@ -351,7 +375,7 @@ export async function launchInstance(instanceId: string, extraGameArgs?: string[
         java_path: javaPath,
         min_ram_mb: instance.min_ram_mb,
         max_ram_mb: instance.max_ram_mb,
-        extra_jvm_args: instance.jvm_args ? instance.jvm_args.split(/\s+/).filter(Boolean) : [],
+        extra_jvm_args: [...mojangJavaOptions(vanillaDetail, ownJava, instance.max_ram_mb), ...ownJava, ...(client?.jvmArgs ?? [])],
         extra_game_args: [
           ...(instance.game_args ? instance.game_args.split(/\s+/).filter(Boolean) : []),
           ...(extraGameArgs ?? []),
@@ -369,6 +393,20 @@ export async function launchInstance(instanceId: string, extraGameArgs?: string[
     });
     return result;
   } catch (err) {
+    if (launchDispatched && err instanceof Error && (err as CoreBridgeError).code === "timeout") {
+      // A bridge timeout does not cancel the native launch. Keep its reservation
+      // and presence until game.started/game.exit establishes the actual outcome.
+      // Those events may already have arrived before the RPC timed out.
+      if (launchActivityByInstance.get(instanceId) === activityId) {
+        updateActivity(activityId, {
+          description: "Launch response timed out; waiting for the game to start or exit",
+          cancellable: false,
+        });
+      }
+      throw Object.assign(new Error(
+        "The launch response timed out. Minecraft may still be starting; wait for it to start or exit before launching again."
+      ), { code: "timeout" });
+    }
     presence.onLaunchFailed(instanceId);
     if (!isCancelledError(err)) {
       failActivity(activityId, err instanceof Error ? err.message : "Launch failed");
@@ -388,7 +426,7 @@ function isCancelledError(err: unknown): boolean {
 /** The set of instance ids whose Minecraft process is still alive on the Rust side. */
 export async function listRunningInstances(): Promise<string[]> {
   const result = await coreBridge.call<{ running: string[] }>("launch.running");
-  return result.running ?? [];
+  return [...new Set([...(result.running ?? []), ...earlierGames()])];
 }
 
 /** Terminates the tracked Minecraft process for an instance, if one is running. */
@@ -402,13 +440,16 @@ export async function killInstance(instanceId: string): Promise<void> {
     description: "Stopping instance",
     status: "stopping",
   });
+  // The core can emit game.exit before replying to launch.stop.
+  markUserStopped(instanceId);
   try {
-    await coreBridge.call("launch.stop", { instanceId });
-    // Record the intent BEFORE the game.exit event lands so the forwarder can mark
-    // this exit as non-crash even though the killed process returns a non-zero code.
-    markUserStopped(instanceId);
+    const stopped =
+      (await stopEarlierGame(instanceId)) ||
+      (await coreBridge.call<{ stopped: boolean }>("launch.stop", { instanceId })).stopped;
+    if (!stopped) userStoppedInstances.delete(instanceId);
     succeedActivity(activityId, { description: "Instance stopped" });
   } catch (err) {
+    userStoppedInstances.delete(instanceId);
     failActivity(activityId, err instanceof Error ? err.message : "Failed to stop instance");
     throw err;
   }

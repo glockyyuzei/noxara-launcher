@@ -23,7 +23,7 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   size?: ButtonSize;
 }
 
-/** shadcn-style Button API on top of Noxara's existing `.yz-btn-*` utility classes —
+/** shadcn-style Button API on top of Noxara's shared `.yz-btn-*` utility classes —
  * same visual system, just with a typed variant/size prop instead of hand-written
  * className strings, so new call sites don't have to remember the exact class names. */
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(

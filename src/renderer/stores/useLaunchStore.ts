@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { CrashInfo, GameOutputPayload } from "@shared/types/ipc";
+import { redactLogText } from "@shared/privacy";
 
 /**
  * Tracks the real launch lifecycle for every instance: launching (IPC call in flight,
@@ -77,7 +78,7 @@ function appendLogsInternal(
     const kept = existing.length >= MAX_LOG_LINES ? existing.slice(-(MAX_LOG_LINES - 1)) : existing;
     logsByInstance[payload.instanceId] = [
       ...kept,
-      { line: payload.line, stream: payload.stream, timestamp: Date.now() },
+      { line: redactLogText(payload.line), stream: payload.stream, timestamp: Date.now() },
     ];
   }
   return { logsByInstance };
@@ -161,7 +162,7 @@ export const useLaunchStore = create<LaunchState>((set) => ({
       return {
         logsByInstance: {
           ...state.logsByInstance,
-          [instanceId]: [...trimmed, { line, stream: "stderr", timestamp: Date.now() }],
+          [instanceId]: [...trimmed, { line: redactLogText(line), stream: "stderr", timestamp: Date.now() }],
         },
       };
     }),

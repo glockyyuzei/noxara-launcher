@@ -1,7 +1,8 @@
 [package]
 name = "noxara-core"
-version = "0.1.0"
+version = "1.1.0"
 edition = "2021"
+rust-version = "1.89"
 description = "Noxara Launcher native core: Minecraft version resolution, Java detection, downloads, and process launching. Speaks JSON-RPC over stdio to the Electron main process."
 license = "MIT"
 authors = ["Glocky Yuzei"]
@@ -11,7 +12,7 @@ name = "noxara-core"
 path = "src/main.rs"
 
 [dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "process", "fs", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "process", "fs", "sync", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.12", features = ["json", "stream"] }
@@ -22,7 +23,7 @@ anyhow = "1"
 thiserror = "1"
 dirs = "5"
 which = "6"
-zip = "2"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

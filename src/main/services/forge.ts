@@ -38,16 +38,6 @@ export async function getForgeVersions(mcVersion: string): Promise<ForgeVersion[
   }));
 }
 
-/** Picks Forge's own "recommended" build, falling back to "latest", then the newest
- * published build if neither tag is available for this Minecraft version. */
-export async function getRecommendedForgeVersion(mcVersion: string): Promise<ForgeVersion> {
-  const versions = await getForgeVersions(mcVersion);
-  if (versions.length === 0) {
-    throw new Error(`Forge has no published builds for Minecraft ${mcVersion}`);
-  }
-  return versions.find((v) => v.recommended) ?? versions.find((v) => v.latest) ?? versions[0];
-}
-
 /**
  * Runs the real Forge installer pipeline for (mcVersion, fullForgeVersion) and returns
  * a launchable VersionDetail merged onto the given vanilla detail. Requires the vanilla

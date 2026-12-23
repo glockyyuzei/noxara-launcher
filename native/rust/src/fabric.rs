@@ -180,7 +180,7 @@ pub async fn get_loader_versions(client: &reqwest::Client, game_version: &str) -
     Ok(entries.into_iter().map(|e| e.loader).collect())
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct FabricProfileJson {
     id: String,
     libraries: Vec<FabricLibrary>,
@@ -188,16 +188,18 @@ struct FabricProfileJson {
     main_class: FabricMainClassField,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 enum FabricMainClassField {
     Simple(String),
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct FabricLibrary {
     name: String,
     url: Option<String>,
+    sha1: Option<String>,
+    size: Option<u64>,
 }
 
 /// Fetches the Fabric "profile" JSON for a given (game version, loader version) pair
@@ -216,7 +218,9 @@ pub async fn build_fabric_version_detail(
         encode_path_segment(loader_version),
     );
 
-    let profile: FabricProfileJson = meta_fetch(MAX_ATTEMPTS, || {
+    let cache_path = crate::mojang::profile_cache_path("fabric", &url)?;
+    let profile: FabricProfileJson = crate::mojang::cached_profile(&cache_path, || async {
+        meta_fetch(MAX_ATTEMPTS, || {
         let url = url.clone();
         async move {
         let resp = client
@@ -231,7 +235,8 @@ pub async fn build_fabric_version_detail(
         }
     })
     .await
-    .map_err(|e| anyhow::Error::new(fabric_api_error(e)))?;
+        .map_err(|e| anyhow::Error::new(fabric_api_error(e)))
+    }).await?;
 
     let FabricMainClassField::Simple(main_class) = profile.main_class;
 
@@ -249,9 +254,10 @@ pub async fn build_fabric_version_detail(
             downloads: Some(crate::mojang::LibraryDownloads {
                 artifact: Some(crate::mojang::DownloadArtifact {
                     url,
-                    sha1: String::new(), // Fabric's own repo doesn't publish sha1 in this payload;
-                    // downloader treats a missing/empty sha1 as "always fetch, don't cache-skip".
-                    size: 0,
+                    // Not every library lists a hash. The downloader then asks the
+                    // Maven server for the published one.
+                    sha1: lib.sha1.unwrap_or_default(),
+                    size: lib.size.unwrap_or(0),
                 }),
                 classifiers: None,
             }),

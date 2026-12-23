@@ -140,11 +140,6 @@ export async function resolveFabricLoaderVersion(gameVersion: string, requested:
   return resolved;
 }
 
-/** Picks the newest stable loader build for a Minecraft version (legacy entry point). */
-export async function getLatestFabricLoaderVersion(gameVersion: string): Promise<string> {
-  return resolveFabricLoaderVersion(gameVersion, "latest");
-}
-
 export function getFabricVersionDetail(gameVersion: string, loaderVersion: string) {
   return callWithRetry(() =>
     coreBridge.call<{ detail: any; recommendedJavaMajor: number }>(

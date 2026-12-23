@@ -29,7 +29,11 @@ export interface InstanceRecord {
   createdAt: string;
   lastPlayedAt: string | null;
   favorite: boolean;
+  /** "standard" only has the Noxara menus, "client" also has the mods, the HUD and the cloaks. */
+  launchMode: LaunchMode;
 }
+
+export type LaunchMode = "standard" | "client";
 
 export interface CreateInstanceInput {
   name: string;
@@ -62,6 +66,7 @@ export interface UpdateInstanceInput {
   maxRamMb?: number;
   /** Star on the library/home cards; drives sort order (favorites first). */
   favorite?: boolean;
+  launchMode?: LaunchMode;
 }
 
 export interface AccountRecord {
@@ -72,6 +77,39 @@ export interface AccountRecord {
   avatarUrl: string | null;
   isActive: boolean;
   createdAt: string;
+}
+
+export type AdminRole = "owner" | "editor" | "viewer";
+export interface AdminDoor {
+  open: boolean;
+  role: AdminRole | null;
+}
+
+/** The account from the Noxara website. */
+export interface NoxaraAccount {
+  name: string;
+  email: string | null;
+  /** Name of the linked Minecraft account. */
+  minecraft: string | null;
+  astrals: number;
+  /** Days in a row. */
+  streak: number;
+  /** Astrals for today. */
+  today: number;
+  /** What this account may do in the admin panel. */
+  admin: AdminRole | null;
+  claimed: boolean;
+  canClaim: boolean;
+  /** How many cosmetics. */
+  owned: number;
+  /** Astrals that were collected just now, by this call. */
+  collected: number;
+}
+
+export interface NoxaraLoginInfo {
+  id: string;
+  /** What the player compares on the website. */
+  code: string;
 }
 
 export interface MicrosoftDeviceCodeInfo {
@@ -255,6 +293,7 @@ export interface ModrinthVersionFile {
   filename: string;
   url: string;
   sha1: string;
+  sha512?: string;
   size: number;
   primary: boolean;
 }
@@ -377,11 +416,35 @@ export interface ModpackUpdateInfo {
   latestVersion: ModrinthVersion;
 }
 
-/** User-facing options when importing a .mrpack from disk into a brand-new instance. */
+/** How a local modpack archive/folder is structured. */
+export type ModpackFormat = "modrinth" | "curseforge" | "raw";
+
+/** User-facing options when importing a local modpack into a brand-new instance. */
 export interface ModpackImportInput {
   name: string;
   minRamMb: number;
   maxRamMb: number;
+  /** Required for raw packs (no manifest): the Minecraft version to launch. */
+  minecraftVersion?: string;
+  /** Required for raw packs: the loader the pack expects. */
+  loader?: InstanceRecord["loader"];
+  /** Optional loader build; the launcher resolves the recommended build when omitted. */
+  loaderVersion?: string | null;
+}
+
+/** Result of inspecting a local file/folder before the import dialog confirms it. */
+export interface ModpackProbe {
+  format: ModpackFormat;
+  suggestedName: string;
+  minecraftVersion: string | null;
+  loader: InstanceRecord["loader"] | null;
+  loaderVersion: string | null;
+  /** Files that must be downloaded from an external service (CurseForge manifests). */
+  externalFileCount: number;
+  /** True when the source has no manifest and needs a user-selected version + loader. */
+  needsMetadata: boolean;
+  /** Short human-readable summary for the dialog. */
+  detail: string;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -630,6 +693,8 @@ export interface SystemInfo {
   totalRamMb: number;
 }
 
+export type DiscordServerPrivacy = "domain" | "hide" | "disabled";
+
 export interface LauncherSettings {
   /** Absolute directory new instances are created under. Empty = default. */
   gameDir: string;
@@ -661,14 +726,30 @@ export interface LauncherSettings {
    * idle, launching, or playing Minecraft) on your Discord profile. Discord IPC is
    * best-effort and never blocks or crashes the launcher. */
   discordRpc: boolean;
+  /** Domain-only by default; raw IPs are never shared under any setting. */
+  discordServerPrivacy: DiscordServerPrivacy;
+  /** Counts this launcher in the online number that the Noxara team sees. */
+  shareOnline: boolean;
+  /** The Noxara main menu and ESC screen in Minecraft, on versions that support it. */
+  noxaraMenus: boolean;
+  /** Sodium, Lithium, FerriteCore, ImmediatelyFast and BadOptimizations in Noxara Client. */
+  noxaraSpeed: boolean;
+  /** Icons and cloaks of other Noxara players in the game. null means that the player was not asked yet. */
+  noxaraPlayers: boolean | null;
 
   /* Appearance */
   /** Root font-size multiplier (0.9 / 1 / 1.1 / 1.25). Applied as a CSS scale. */
   uiScale: number;
   /** Tighter paddings/gaps across the UI. */
   compactMode: boolean;
-  /** Enables CSS transitions/animations. */
-  uiAnimations: boolean;
+  /** Dark is the launcher's native palette; light uses the same achromatic scale. */
+  uiTheme: "dark" | "light";
+  /** Motion policy: "full" always animates, "system" follows the OS reduced-motion
+   * preference, and "off" disables transitions/animations entirely. */
+  motionPreference: "full" | "system" | "off";
+  /** Renders the interactive 3D island and skin scenes. When off, the home screen and
+   * skin page use their static fallbacks (also used when WebGL is unavailable). */
+  ui3dEffects: boolean;
 
   /* Downloads */
   /** Per-file retry attempts for batch downloads (1..5). */
@@ -741,7 +822,26 @@ export interface NoxaraApi {
   setActiveAccount(id: string): Promise<void>;
   removeAccount(id: string): Promise<void>;
   startMicrosoftLogin(): Promise<MicrosoftDeviceCodeInfo>;
-  completeMicrosoftLogin(deviceCode: string, pollIntervalSeconds: number, expiresInSeconds: number): Promise<AccountRecord>;
+  /** Takes the id from startMicrosoftLogin. The real device code stays in the main process. */
+  completeMicrosoftLogin(loginId: string): Promise<AccountRecord>;
+  cancelMicrosoftLogin(): Promise<void>;
+  /** The account from the Noxara website, or null. Also collects the Astrals of the day. */
+  getNoxaraAccount(): Promise<NoxaraAccount | null>;
+  startNoxaraLogin(): Promise<NoxaraLoginInfo>;
+  openNoxaraLogin(id: string): Promise<void>;
+  completeNoxaraLogin(id: string): Promise<NoxaraAccount>;
+  cancelNoxaraLogin(): Promise<void>;
+  disconnectNoxara(): Promise<void>;
+  openNoxaraWebsite(): Promise<void>;
+  linkMinecraft(): Promise<NoxaraAccount | null>;
+  /** The admin panel. Everything is checked again on the website. */
+  adminDoor(): Promise<AdminDoor>;
+  openAdmin(password: string): Promise<AdminDoor>;
+  closeAdmin(): Promise<void>;
+  adminCall<T>(page: string, query?: Record<string, string>, body?: object): Promise<T>;
+  adminPicture(address: string): Promise<string>;
+  listSecurityEvents(): Promise<SecurityEvent[]>;
+  onSecurityEvent(cb: (event: SecurityEvent) => void): () => void;
   openExternal(url: string): Promise<void>;
   /** Re-fetches a Microsoft account's profile (gamertag, UUID, avatar) and returns the
    * freshest stored record. Offline accounts are returned unchanged. */
@@ -789,9 +889,11 @@ export interface NoxaraApi {
   /** Checks installed resource packs / shaders for a newer published version. */
   checkContentUpdates(instanceId: string, category: ContentCategory): Promise<ModpackUpdateInfo[]>;
 
-  // Modpacks (import/export .mrpack files)
+  // Modpacks (import/export local files)
   pickModpackFile(): Promise<string | null>;
-  importModpackFromFile(mrpackPath: string, input: ModpackImportInput): Promise<InstanceRecord>;
+  pickModpackFolder(): Promise<string | null>;
+  probeModpack(packPath: string): Promise<ModpackProbe>;
+  importModpackFromFile(packPath: string, input: ModpackImportInput): Promise<InstanceRecord>;
   /** Installs a Modrinth modpack into a brand-new instance created just for it. */
   installModpackNewInstance(versionId: string, input: ModpackImportInput): Promise<InstanceRecord>;
   pickModpackSavePath(defaultFileName: string): Promise<string | null>;
@@ -845,6 +947,24 @@ export interface NoxaraApi {
   windowMinimize(): void;
   windowMaximize(): void;
   windowClose(): void;
+  /** Current native maximize state (also pushed through onWindowStateChanged). */
+  windowIsMaximized(): Promise<boolean>;
+  onWindowStateChanged(cb: (isMaximized: boolean) => void): () => void;
+}
+
+/** One line of the local security log (Settings > Security). */
+export type SecurityEventKind =
+  | "blocked-host"
+  | "bad-checksum"
+  | "blocked-path"
+  | "bad-input"
+  | "tampered"
+  | "change";
+
+export interface SecurityEvent {
+  at: string;
+  kind: SecurityEventKind;
+  message: string;
 }
 
 export const IPC_CHANNELS = {
@@ -870,6 +990,20 @@ export const IPC_CHANNELS = {
   removeAccount: "noxara:accounts:remove",
   startMicrosoftLogin: "noxara:accounts:startMicrosoftLogin",
   completeMicrosoftLogin: "noxara:accounts:completeMicrosoftLogin",
+  cancelMicrosoftLogin: "noxara:accounts:cancelMicrosoftLogin",
+  getNoxaraAccount: "noxara:site:account",
+  startNoxaraLogin: "noxara:site:startLogin",
+  openNoxaraLogin: "noxara:site:openLogin",
+  completeNoxaraLogin: "noxara:site:completeLogin",
+  cancelNoxaraLogin: "noxara:site:cancelLogin",
+  disconnectNoxara: "noxara:site:disconnect",
+  openNoxaraWebsite: "noxara:site:openWebsite",
+  linkMinecraft: "noxara:site:linkMinecraft",
+  adminDoor: "noxara:admin:door",
+  openAdmin: "noxara:admin:open",
+  closeAdmin: "noxara:admin:close",
+  adminCall: "noxara:admin:call",
+  adminPicture: "noxara:admin:picture",
   openExternal: "noxara:shell:openExternal",
   refreshAccountProfile: "noxara:accounts:refreshProfile",
   launchInstance: "noxara:launch:start",
@@ -892,6 +1026,8 @@ export const IPC_CHANNELS = {
   checkModpackUpdates: "noxara:content:checkModpackUpdates",
   checkContentUpdates: "noxara:content:checkContentUpdates",
   pickModpackFile: "noxara:modpacks:pickFile",
+  pickModpackFolder: "noxara:modpacks:pickFolder",
+  probeModpack: "noxara:modpacks:probe",
   importModpackFromFile: "noxara:modpacks:import",
   installModpackNewInstance: "noxara:modpacks:installNewInstance",
   pickModpackSavePath: "noxara:modpacks:pickSavePath",
@@ -928,6 +1064,8 @@ export const IPC_CHANNELS = {
   windowMinimize: "noxara:window:minimize",
   windowMaximize: "noxara:window:maximize",
   windowClose: "noxara:window:close",
+  windowIsMaximized: "noxara:window:isMaximized",
+  eventWindowStateChanged: "noxara:window:stateChanged",
   // Events (main -> renderer, one-way)
   eventDownloadProgress: "noxara:event:downloadProgress",
   eventDownloadComplete: "noxara:event:downloadComplete",
@@ -944,4 +1082,6 @@ export const IPC_CHANNELS = {
   // Global activity events (main -> renderer, one-way)
   eventActivityUpdated: "noxara:event:activityUpdated",
   eventActivityRemoved: "noxara:event:activityRemoved",
+  listSecurityEvents: "noxara:security:list",
+  eventSecurity: "noxara:event:security",
 } as const;

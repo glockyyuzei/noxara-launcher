@@ -18,9 +18,7 @@ export function ActivityIndicator({
     <button
       onClick={onExpand}
       aria-label={`${activeCount} activity in progress — expand`}
-      className="group inline-flex items-center gap-2 rounded-full border border-noxara-border bg-noxara-surface/95
-        backdrop-blur px-3.5 py-2 shadow-lg shadow-black/40 hover:border-noxara-border-strong
-        hover:bg-noxara-elevated transition-all duration-150 active:scale-[0.98]"
+       className="yz-btn-secondary group"
     >
       <Loader2 size={15} className="text-noxara-white animate-spin" />
       <span className="text-xs font-medium text-noxara-text tabular-nums">

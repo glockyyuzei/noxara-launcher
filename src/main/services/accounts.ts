@@ -4,6 +4,7 @@
  * account id — never in SQLite, never logged (spec sections 19, 52, 54).
  */
 import { randomUUID } from "node:crypto";
+import { noteChange } from "../security/log";
 import * as keytar from "keytar";
 import { getDb } from "./database";
 import { logger } from "./logger";
@@ -182,7 +183,7 @@ export async function refreshAccountProfile(accountId: string): Promise<AccountR
   return getAccountById(accountId) ?? account;
 }
 
-export async function getMicrosoftRefreshToken(accountId: string): Promise<string | null> {
+async function getMicrosoftRefreshToken(accountId: string): Promise<string | null> {
   return keytar.getPassword(KEYTAR_SERVICE, accountId);
 }
 
@@ -200,7 +201,9 @@ export function setActiveAccount(id: string): void {
 export async function removeAccount(id: string): Promise<void> {
   const db = getDb();
   db.prepare("DELETE FROM accounts WHERE id = ?").run(id);
+  sessionCache.delete(id);
   await keytar.deletePassword(KEYTAR_SERVICE, id).catch(() => undefined);
+  noteChange("An account was removed");
 }
 
 export function getActiveAccount(): AccountRecord | null {

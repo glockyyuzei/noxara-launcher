@@ -12,12 +12,20 @@ import {
   UserRound,
   ArrowRight,
   MessagesSquare,
+  Info,
+  ListTree,
+  ShieldCheck,
+  type LucideIcon,
 } from "lucide-react";
 import type { LauncherSettings } from "@shared/types/ipc";
 import { PageHeader } from "../components/PageHeader";
+import { Facts, PageColumns, SidePanel, StatRow } from "../components/PageParts";
+import { SecurityPanel } from "../components/SecurityPanel";
+import { motionAllowed } from "../lib/motion";
 import { Separator } from "../components/ui/separator";
 import { notifySettingsApplied } from "../lib/appearance";
 import { toast } from "../stores/useToastStore";
+import { version } from "../../../package.json";
 
 function Toggle({
   checked,
@@ -37,17 +45,53 @@ function Toggle({
       aria-checked={checked}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={`relative w-9 h-5 rounded-full transition-colors duration-150 disabled:opacity-40 shrink-0 ${
+      className={`yz-switch relative w-10 h-6 transition-colors shrink-0 ${
         checked ? "bg-noxara-white" : "bg-noxara-elevated border border-noxara-border-strong"
       }`}
     >
       <span
-        className={`absolute top-0.5 w-4 h-4 rounded-full bg-noxara-black transition-all duration-150 ${
-          checked ? "left-[18px]" : "left-0.5"
+        className={`absolute top-0.5 left-0.5 w-4 h-4 transition-transform ${
+          checked ? "translate-x-4 bg-noxara-black" : "bg-noxara-subtle"
         }`}
       />
       <span className="sr-only">{label}</span>
     </button>
+  );
+}
+
+function Segmented<T extends string>({
+  value,
+  options,
+  onChange,
+  label,
+}: {
+  value: T;
+  options: Array<{ value: T; label: string }>;
+  onChange: (value: T) => void;
+  label: string;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label={label}
+      className="flex rounded-lg border border-noxara-border bg-noxara-black p-0.5"
+    >
+      {options.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          aria-pressed={value === option.value}
+          onClick={() => onChange(option.value)}
+          className={`rounded-md px-3 py-1.5 text-xs transition-colors ${
+            value === option.value
+              ? "bg-noxara-white text-noxara-black"
+              : "text-noxara-muted hover:text-noxara-text"
+          }`}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
   );
 }
 
@@ -71,21 +115,38 @@ function Row({
   );
 }
 
+/** Links in the side column, in the order of the page. */
+const SECTIONS: Array<[id: string, name: string, icon: LucideIcon]> = [
+  ["set-general", "General", Rocket],
+  ["set-privacy", "Privacy", MessagesSquare],
+  ["set-appearance", "Appearance", Palette],
+  ["set-game-directory", "Game Directory", FolderOpen],
+  ["set-java-runtime", "Java & Runtime", Coffee],
+  ["set-launch", "Launch", Rocket],
+  ["set-downloading", "Downloading", RefreshCw],
+  ["set-advanced", "Advanced", Wrench],
+  ["set-accounts", "Accounts", UserRound],
+  ["set-security", "Security", ShieldCheck],
+];
+
 export default function SettingsPage() {
   const [settings, setSettings] = useState<LauncherSettings | null>(null);
   const [draft, setDraft] = useState<LauncherSettings | null>(null);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    window.noxara.getSettings().then((s) => {
-      setSettings(s);
-      setDraft(s);
-    });
+    window.noxara
+      .getSettings()
+      .then((s) => {
+        setSettings(s);
+        setDraft(s);
+      })
+      .catch((e) => toast.error("Couldn't load settings", e instanceof Error ? e.message : undefined));
   }, []);
 
   if (!settings || !draft) {
     return (
-      <div className="p-4 md:p-6 max-w-3xl mx-auto">
+      <div className="yz-page">
         <PageHeader title="Settings" subtitle="Launcher-wide preferences." />
         <div className="space-y-2">
           <div className="yz-skeleton h-14 rounded-md" />
@@ -118,6 +179,14 @@ export default function SettingsPage() {
   }
 
   async function handleReset() {
+    try {
+      await resetToDefaults();
+    } catch (e) {
+      toast.error("Couldn't reset settings", e instanceof Error ? e.message : undefined);
+    }
+  }
+
+  async function resetToDefaults() {
     const saved = await window.noxara.setSettings({
       gameDir: "",
       defaultJavaPath: "",
@@ -135,9 +204,16 @@ export default function SettingsPage() {
       minimizeToTray: false,
       confirmBeforeCloseRunningInstances: true,
       discordRpc: true,
+      discordServerPrivacy: "domain",
+      shareOnline: true,
+      noxaraMenus: true,
+      noxaraSpeed: true,
+      noxaraPlayers: null,
       uiScale: 1,
       compactMode: false,
-      uiAnimations: true,
+      uiTheme: "dark",
+      motionPreference: "full",
+      ui3dEffects: true,
       downloadRetryCount: 3,
       downloadTimeoutSec: 120,
       debugMode: false,
@@ -149,10 +225,10 @@ export default function SettingsPage() {
   }
 
   return (
-    <div className="p-4 md:p-6 max-w-3xl mx-auto">
+    <div className="yz-page">
       <PageHeader
         title="Settings"
-        subtitle="Launcher-wide preferences, saved automatically to disk."
+          subtitle="Launcher-wide preferences. Apply updates with Save Changes."
         actions={
           <>
             <button onClick={handleReset} className="yz-btn-ghost text-xs">
@@ -165,7 +241,37 @@ export default function SettingsPage() {
         }
       />
 
-      <div className="yz-card px-5 py-2">
+      <StatRow stats={[
+        { label: "Version", value: version, hint: "Noxara Launcher" },
+        { label: "Memory per instance", value: `${(settings.defaultMaxRamMb / 1024).toFixed(1).replace(/\.0$/, "")} GB`, hint: "For new instances" },
+        { label: "Java", value: settings.autoDetectJava ? "Automatic" : "Your own path" },
+        { label: "Changes", value: dirty ? "Not saved yet" : "All saved" },
+      ]} />
+
+      <PageColumns label="Settings sections" aside={
+        <div className="yz-sticky grid gap-4">
+          <SidePanel title="On this page" icon={ListTree}>
+            <nav className="-mx-2.5 grid gap-0.5">
+              {SECTIONS.map(([id, name, Icon]) => (
+                <button
+                  key={id}
+                  onClick={() => document.getElementById(id)?.scrollIntoView({ behavior: motionAllowed() ? "smooth" : "auto", block: "start" })}
+                  className="yz-side-link"
+                >
+                  <Icon size={14} /> {name}
+                </button>
+              ))}
+            </nav>
+            <button onClick={handleSave} disabled={!dirty || saving} className="yz-btn-primary mt-4 w-full disabled:opacity-40">
+              <Save size={14} /> {saving ? "Saving…" : dirty ? "Save Changes" : "Saved"}
+            </button>
+          </SidePanel>
+          <SidePanel title="About" icon={Info}>
+            <Facts rows={[["Version", version], ["Made by", "Glocky Yuzei"], ["License", "MIT"]]} />
+          </SidePanel>
+        </div>
+      }>
+      <section id="set-general" className="yz-card yz-anchor px-5 py-2">
         <div className="flex items-center gap-2 py-3">
           <Rocket size={15} className="text-noxara-subtle" />
           <h2 className="text-sm font-semibold text-noxara-text">General</h2>
@@ -194,26 +300,59 @@ export default function SettingsPage() {
             label="Confirm before closing with instances running"
           />
         </Row>
-      </div>
+      </section>
 
-      <div className="yz-card px-5 py-2 mt-4">
+      <section id="set-privacy" className="yz-card yz-anchor px-5 py-2">
         <div className="flex items-center gap-2 py-3">
           <MessagesSquare size={15} className="text-noxara-subtle" />
-          <h2 className="text-sm font-semibold text-noxara-text">Discord</h2>
+          <h2 className="text-sm font-semibold text-noxara-text">Privacy</h2>
         </div>
         <Row
-          title="Discord Rich Presence"
-          description="Show what you're doing on your Discord profile — the launcher while idle, and your current game while playing Minecraft. Applies immediately after saving."
+          title="Hide server address in Discord status"
+          description="Raw IP addresses are never shared. Choose whether to show a domain, hide the address, or disable Discord presence. Applies after saving."
         >
-          <Toggle checked={draft.discordRpc} onChange={(v) => set("discordRpc", v)} label="Discord Rich Presence" />
+          <select className="yz-select text-xs" aria-label="Hide server address in Discord status"
+            value={draft.discordRpc ? draft.discordServerPrivacy : "disabled"}
+            onChange={(event) => {
+              const privacy = event.target.value as LauncherSettings["discordServerPrivacy"];
+              setDraft((current) => current ? { ...current, discordServerPrivacy: privacy, discordRpc: privacy !== "disabled" } : current);
+            }}>
+            <option value="domain">Show domain only</option>
+            <option value="hide">Hide completely</option>
+            <option value="disabled">Disable Discord presence</option>
+          </select>
         </Row>
-      </div>
+        <Row
+          title="Count me as online"
+          description="Adds this launcher to the online number that the Noxara team sees. It sends a random number that changes with every start, and nothing about you."
+        >
+          <Toggle checked={draft.shareOnline} onChange={(v) => set("shareOnline", v)} label="Count me as online" />
+        </Row>
+      </section>
 
-      <div className="yz-card px-5 py-2 mt-4">
+      <section id="set-appearance" className="yz-card yz-anchor px-5 py-2">
         <div className="flex items-center gap-2 py-3">
           <Palette size={15} className="text-noxara-subtle" />
           <h2 className="text-sm font-semibold text-noxara-text">Appearance</h2>
         </div>
+        <Row
+          title="Noxara menus in Minecraft"
+          description="Shows the Noxara main menu and ESC screen in the game, on Minecraft 26.3 for now. A Vanilla instance then starts with Fabric. Turn it off for Minecraft exactly as it is."
+        >
+          <Toggle checked={draft.noxaraMenus} onChange={(v) => set("noxaraMenus", v)} label="Noxara menus in Minecraft" />
+        </Row>
+        <Row
+          title="Speed mods in Noxara Client"
+          description="Adds Sodium, Lithium, FerriteCore, ImmediatelyFast and BadOptimizations. They are made by others and come straight from Modrinth. If you have one of them in your instance, yours is used."
+        >
+          <Toggle checked={draft.noxaraSpeed} onChange={(v) => set("noxaraSpeed", v)} label="Speed mods in Noxara Client" />
+        </Row>
+        <Row
+          title="Other Noxara players"
+          description="Shows their icon and cloaks in Noxara Client, and shows them yours. The game tells the Noxara website which players are on your server and a code made from the server address, not the address itself."
+        >
+          <Toggle checked={draft.noxaraPlayers === true} onChange={(v) => set("noxaraPlayers", v)} label="Other Noxara players" />
+        </Row>
         <Row
           title="UI scale"
           description="Scales the whole interface. Applies immediately after saving."
@@ -244,23 +383,55 @@ export default function SettingsPage() {
         </Row>
         <Separator />
         <Row
-          title="UI animations"
-          description="Animated transitions and loading indicators throughout the launcher."
+          title="Theme"
+          description="Dark is the launcher's native palette. Light keeps the same monochrome system."
         >
-          <Toggle checked={draft.uiAnimations} onChange={(v) => set("uiAnimations", v)} label="UI animations" />
+          <Segmented
+            label="Theme"
+            value={draft.uiTheme}
+            onChange={(value) => set("uiTheme", value)}
+            options={[
+              { value: "dark", label: "Dark" },
+              { value: "light", label: "Light" },
+            ]}
+          />
         </Row>
-      </div>
+        <Separator />
+        <Row
+          title="Motion"
+          description="Controls page, card and dialog animations. Follow system respects your OS reduced-motion setting."
+        >
+          <Segmented
+            label="Motion"
+            value={draft.motionPreference}
+            onChange={(value) => set("motionPreference", value)}
+            options={[
+              { value: "full", label: "Full" },
+              { value: "system", label: "System" },
+              { value: "off", label: "Reduced" },
+            ]}
+          />
+        </Row>
+        <Separator />
+        <Row
+          title="3D effects"
+          description="Interactive island on the home screen and the 3D skin preview. Turn off to save GPU power; the launcher switches to static artwork automatically when WebGL is unavailable."
+        >
+          <Toggle checked={draft.ui3dEffects} onChange={(v) => set("ui3dEffects", v)} label="3D effects" />
+        </Row>
+      </section>
 
-      <div className="yz-card px-5 py-2 mt-4">
+      <section id="set-game-directory" className="yz-card yz-anchor px-5 py-2">
         <div className="flex items-center gap-2 py-3">
           <FolderOpen size={15} className="text-noxara-subtle" />
           <h2 className="text-sm font-semibold text-noxara-text">Game Directory</h2>
         </div>
-        <Row title="Instance location" description="Where new instances are created. Leave empty to use the launcher default.">
+        <Row title="Instance location" description="Where new instances are created. Use Browse to pick another folder.">
           <div className="flex items-center gap-2 w-72 max-w-[50vw]">
             <input
               value={draft.gameDir}
-              onChange={(e) => set("gameDir", e.target.value)}
+              aria-label="Game directory"
+              readOnly
               placeholder="Default (inside launcher data)"
               className="yz-input w-full text-xs font-mono"
             />
@@ -273,11 +444,16 @@ export default function SettingsPage() {
             >
               Browse
             </button>
+            {draft.gameDir && (
+              <button onClick={() => set("gameDir", "")} className="yz-btn-ghost text-xs px-2.5 py-1.5 shrink-0">
+                Default
+              </button>
+            )}
           </div>
         </Row>
-      </div>
+      </section>
 
-      <div className="yz-card px-5 py-2 mt-4">
+      <section id="set-java-runtime" className="yz-card yz-anchor px-5 py-2">
         <div className="flex items-center gap-2 py-3">
           <Coffee size={15} className="text-noxara-subtle" />
           <h2 className="text-sm font-semibold text-noxara-text">Java & Runtime</h2>
@@ -295,6 +471,7 @@ export default function SettingsPage() {
           <div className="flex items-center gap-2 w-72 max-w-[50vw]">
             <input
               value={draft.defaultJavaPath}
+              aria-label="Default Java executable"
               onChange={(e) => set("defaultJavaPath", e.target.value)}
               disabled={draft.autoDetectJava}
               placeholder="No default Java"
@@ -339,9 +516,9 @@ export default function SettingsPage() {
             <span className="text-xs text-noxara-muted">MB</span>
           </div>
         </Row>
-      </div>
+      </section>
 
-      <div className="yz-card px-5 py-2 mt-4">
+      <section id="set-launch" className="yz-card yz-anchor px-5 py-2">
         <div className="flex items-center gap-2 py-3">
           <RefreshCw size={15} className="text-noxara-subtle" />
           <h2 className="text-sm font-semibold text-noxara-text">Launch</h2>
@@ -390,9 +567,9 @@ export default function SettingsPage() {
         >
           <Toggle checked={draft.startMinimized} onChange={(v) => set("startMinimized", v)} label="Start minimized" />
         </Row>
-      </div>
+      </section>
 
-      <div className="yz-card px-5 py-2 mt-4">
+      <section id="set-downloading" className="yz-card yz-anchor px-5 py-2">
         <div className="flex items-center gap-2 py-3">
           <RefreshCw size={15} className="text-noxara-subtle" />
           <h2 className="text-sm font-semibold text-noxara-text">Downloading</h2>
@@ -454,9 +631,9 @@ export default function SettingsPage() {
           />
           <span className="text-xs text-noxara-muted">sec</span>
         </Row>
-      </div>
+      </section>
 
-      <div className="yz-card px-5 py-2 mt-4">
+      <section id="set-advanced" className="yz-card yz-anchor px-5 py-2">
         <div className="flex items-center gap-2 py-3">
           <Wrench size={15} className="text-noxara-subtle" />
           <h2 className="text-sm font-semibold text-noxara-text">Advanced</h2>
@@ -473,9 +650,9 @@ export default function SettingsPage() {
             <FolderOpen size={13} /> Open data directory
           </button>
         </Row>
-      </div>
+      </section>
 
-      <div className="yz-card px-5 py-2 mt-4">
+      <section id="set-accounts" className="yz-card yz-anchor px-5 py-2">
         <div className="flex items-center gap-2 py-3">
           <UserRound size={15} className="text-noxara-subtle" />
           <h2 className="text-sm font-semibold text-noxara-text">Accounts</h2>
@@ -488,15 +665,11 @@ export default function SettingsPage() {
             Manage accounts <ArrowRight size={13} />
           </Link>
         </Row>
-      </div>
+      </section>
 
-      {dirty && (
-        <div className="flex justify-end mt-5">
-          <button onClick={handleSave} disabled={saving} className="yz-btn-primary">
-            <Save size={14} /> {saving ? "Saving…" : "Save Changes"}
-          </button>
-        </div>
-      )}
+      <section id="set-security" className="yz-anchor"><SecurityPanel /></section>
+
+      </PageColumns>
     </div>
   );
 }

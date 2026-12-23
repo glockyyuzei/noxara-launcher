@@ -10,6 +10,7 @@ import type {
   ModrinthVersion,
 } from "@shared/types/ipc";
 import { toast } from "../stores/useToastStore";
+import { ModalFrame } from "./ModalFrame";
 
 function formatCount(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
@@ -209,13 +210,13 @@ export function ModDetailsModal({
   }
 
   return (
-    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-8 animate-fade-in">
+    <ModalFrame label={`Content details: ${mod.title}`} onClose={onClose}>
       <div className="yz-card w-full max-w-lg p-6 animate-modal-in max-h-[85vh] overflow-y-auto">
         <div className="flex items-start justify-between mb-4">
           <div className="flex gap-3.5">
             <div className="shrink-0 w-16 h-16 rounded-md bg-noxara-elevated border border-noxara-border overflow-hidden">
               {mod.iconUrl && !imgFailed ? (
-                <img src={mod.iconUrl} alt="" className="w-full h-full object-cover" onError={() => setImgFailed(true)} />
+                <img src={mod.iconUrl} alt="" className="yz-content-logo w-full h-full object-cover" onError={() => setImgFailed(true)} />
               ) : (
                 <div className="w-full h-full flex items-center justify-center text-noxara-muted text-lg font-semibold">
                   {mod.title.slice(0, 1).toUpperCase()}
@@ -235,7 +236,7 @@ export function ModDetailsModal({
               </div>
             </div>
           </div>
-          <button onClick={onClose} className="text-noxara-muted hover:text-noxara-text transition-colors shrink-0">
+          <button onClick={onClose} aria-label="Close content details" className="text-noxara-muted hover:text-noxara-text transition-colors shrink-0">
             <X size={18} />
           </button>
         </div>
@@ -285,7 +286,7 @@ export function ModDetailsModal({
                 >
                   <div className="flex items-center justify-between">
                     <span className="text-sm text-noxara-text">{v.versionNumber}</span>
-                    <span className="text-[10px] uppercase tracking-wide text-noxara-muted">{v.versionType}</span>
+                    <span className="text-xs text-noxara-muted">{v.versionType}</span>
                   </div>
                   <div className="text-xs text-noxara-muted mt-0.5">{formatDate(v.datePublished)}</div>
                   <div className="flex flex-wrap gap-1 mt-1">
@@ -332,6 +333,7 @@ export function ModDetailsModal({
                           <label className="yz-label block mb-1">Instance name</label>
                           <input
                             value={newName}
+                            aria-label="Instance name"
                             onChange={(e) => setNewName(e.target.value)}
                             placeholder="My modpack"
                             className="yz-input w-full"
@@ -342,6 +344,7 @@ export function ModDetailsModal({
                             <label className="yz-label block mb-1">Min RAM (MB)</label>
                             <input
                               value={minRam}
+                              aria-label="Minimum RAM in MB"
                               onChange={(e) => setMinRam(e.target.value.replace(/[^0-9]/g, ""))}
                               className="yz-input w-full tabular-nums"
                             />
@@ -350,6 +353,7 @@ export function ModDetailsModal({
                             <label className="yz-label block mb-1">Max RAM (MB)</label>
                             <input
                               value={maxRam}
+                              aria-label="Maximum RAM in MB"
                               onChange={(e) => setMaxRam(e.target.value.replace(/[^0-9]/g, ""))}
                               className="yz-input w-full tabular-nums"
                             />
@@ -489,7 +493,7 @@ export function ModDetailsModal({
           )}
         </div>
       </div>
-    </div>
+    </ModalFrame>
   );
 }
 

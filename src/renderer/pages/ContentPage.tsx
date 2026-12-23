@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Search, X, SearchX, TriangleAlert, Trash2, ToggleLeft, ToggleRight, FolderOpen, Upload, RefreshCw } from "lucide-react";
+import { Search, X, SearchX, TriangleAlert, Trash2, ToggleLeft, ToggleRight, FolderOpen, PackageCheck, Upload, RefreshCw } from "lucide-react";
 import type {
   ContentCategory,
   InstanceRecord,
@@ -13,9 +13,12 @@ import type {
 import { useContentStore, selectInstalledContent } from "../stores/useContentStore";
 import { ModCard } from "../components/ModCard";
 import { ModDetailsModal } from "../components/ModDetailsModal";
+import { Presence } from "../components/Presence";
 import { ModpackImportModal } from "../components/ModpackImportModal";
 import { EmptyState } from "../components/EmptyState";
 import { PageHeader } from "../components/PageHeader";
+import { PageColumns, SidePanel, StatRow } from "../components/PageParts";
+import { TargetPanel } from "../components/TargetPanel";
 import { toast } from "../stores/useToastStore";
 
 const LOADER_TABS: { id: ModLoader | "all"; label: string }[] = [
@@ -79,7 +82,7 @@ export default function ContentPage({
   } = useContentStore();
 
   const [instances, setInstances] = useState<InstanceRecord[]>([]);
-  const [selectedInstanceId, setSelectedInstanceId] = useState<string | "all">("all");
+  const [selectedInstanceId, setSelectedInstanceId] = useState("");
   const [installTarget, setInstallTarget] = useState<ModrinthSearchHit | null>(null);
   const [mcVersions, setMcVersions] = useState<string[]>([]);
   const [importTarget, setImportTarget] = useState<string | null>(null);
@@ -93,13 +96,18 @@ export default function ContentPage({
     // start from a clean slate on mount — never bleed another category's query or
     // filter into this one.
     resetBrowse();
-    window.noxara.listInstances().then((list) => {
-      setInstances(list);
-      if (list.length > 0) setSelectedInstanceId((prev) => (prev === "all" ? list[0].id : prev));
-    });
-    window.noxara.getVersionManifest().then((manifest) => {
-      setMcVersions(manifest.versions.filter((v) => v.type === "release").map((v) => v.id));
-    });
+    window.noxara
+      .listInstances()
+      .then((list) => {
+        setInstances(list);
+        const usable = needsLoader ? list.filter((i) => i.loader !== "vanilla") : list;
+        setSelectedInstanceId((prev) => (usable.some((i) => i.id === prev) ? prev : usable[0]?.id ?? ""));
+      })
+      .catch((e) => toast.error("Couldn't load your instances", e instanceof Error ? e.message : undefined));
+    window.noxara
+      .getVersionManifest()
+      .then((manifest) => setMcVersions(manifest.versions.filter((v) => v.type === "release").map((v) => v.id)))
+      .catch(() => setMcVersions([])); // offline: the filter only offers "any"
     search(category);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [category]);
@@ -147,6 +155,7 @@ export default function ContentPage({
   }, [selectedInstance?.id, category]);
 
   const installed = selectedInstance ? selectInstalledContent(installedByInstance, selectedInstance.id, category) : [];
+  const filtered = loader !== "all" || gameVersion !== "all";
   const installableInstances = useMemo(
     () => (needsLoader ? instances.filter((i) => i.loader !== "vanilla") : instances),
     [instances, needsLoader]
@@ -162,10 +171,12 @@ export default function ContentPage({
     }
   }
 
-  async function handleImportStart() {
+  async function handleImportStart(source: "file" | "folder" = "file") {
     try {
-      const filePath = await window.noxara.pickModpackFile();
-      if (filePath) setImportTarget(filePath);
+      const picked = source === "folder"
+        ? await window.noxara.pickModpackFolder()
+        : await window.noxara.pickModpackFile();
+      if (picked) setImportTarget(picked);
     } catch (e) {
       toast.error("Couldn't open modpack", e instanceof Error ? e.message : undefined);
     }
@@ -219,122 +230,91 @@ export default function ContentPage({
   }
 
   return (
-    <div className="p-4 md:p-6 max-w-4xl mx-auto">
+    <div className="yz-page">
       <PageHeader
         title={title}
         subtitle={subtitle}
         actions={
           category === "modpack" ? (
-            <button onClick={handleImportStart} className="yz-btn-primary">
-              <Upload size={16} /> Import Modpack
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button onClick={() => handleImportStart("file")} className="yz-btn-primary">
+                <Upload size={16} /> Import Modpack
+              </button>
+              <button onClick={() => handleImportStart("folder")} className="yz-btn-secondary">
+                <FolderOpen size={16} /> Import Folder
+              </button>
+            </div>
           ) : undefined
         }
       />
 
-      <div className="flex flex-wrap items-center gap-2 mb-5">
-        <label className="yz-label">Installing to</label>
-        <select
-          value={selectedInstanceId}
-          onChange={(e) => setSelectedInstanceId(e.target.value)}
-          className="yz-select py-1.5 text-xs w-auto"
-        >
-          <option value="all">All instances</option>
-          {instances.map((i) => (
-            <option key={i.id} value={i.id}>
-              {i.name} ({i.minecraftVersion} · {i.loader === "vanilla" ? "Vanilla" : i.loader})
-            </option>
-          ))}
-        </select>
-      </div>
+      <StatRow stats={[
+        { label: `${title} on Modrinth`, value: searching && !totalHits ? "…" : totalHits.toLocaleString(), hint: query || filtered ? "Matching your search" : "All results" },
+        { label: "Installed here", value: installed.length, hint: selectedInstance?.name ?? "No instance yet" },
+        { label: "Turned off", value: installed.filter((i) => !i.enabled).length, hint: "Kept, but not loaded" },
+        { label: "Updates", value: packUpdates.length, hint: packUpdates.length ? "Ready to install" : "None found" },
+      ]} />
 
-      {selectedInstance && (
-        <div className="mb-8">
-          <div className="flex items-center justify-between mb-2.5">
-            <h3 className="text-sm font-semibold text-noxara-text">
-              Installed in {selectedInstance.name}
-              <span className="text-xs font-normal text-noxara-muted ml-2">({installed.length})</span>
-            </h3>
-            <button
-              onClick={() => selectedInstance && window.noxara.openInstanceFolder(selectedInstance.id)}
-              className="text-noxara-muted hover:text-noxara-text transition-colors"
-              aria-label="Open instance folder"
-            >
-              <FolderOpen size={14} />
-            </button>
-          </div>
-
+      <PageColumns label={`Installed ${title.toLowerCase()}`} aside={<>
+        <TargetPanel
+          instances={installableInstances}
+          selected={selectedInstance}
+          onSelect={setSelectedInstanceId}
+          emptyText={needsLoader ? "Modpacks need an instance with a loader. You can also import a pack and get a new instance for it." : `Create an instance first, then ${title.toLowerCase()} can go into it.`}
+        />
+        <SidePanel title={`Installed (${installed.length})`} icon={PackageCheck}>
           {installed.length === 0 ? (
-            <div className="yz-card p-6 text-center text-sm text-noxara-muted">
-              No {singleName.toLowerCase()}s installed in this instance yet. Browse below to add some.
-            </div>
+            <p className="text-xs text-noxara-muted">No {title.toLowerCase()} in this instance yet. Pick one from the list to add it.</p>
           ) : (
-            <div className="space-y-1.5">
+            <ul className="yz-installed">
               {installed.map((item) => {
                 const update = packUpdates.find((u) => u.contentId === item.id);
-                const updatingKey = update ? `${item.id}:${update.latestVersion.id}` : "";
-                const updating = updatingKeys.has(updatingKey);
+                const updating = update ? updatingKeys.has(`${item.id}:${update.latestVersion.id}`) : false;
                 return (
-                  <div key={item.id} className="yz-card px-3.5 py-2.5 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="text-sm text-noxara-text truncate">{item.name}</div>
-                      <div className="text-xs text-noxara-muted">
-                        {item.version}
-                        {!item.fileExists && <span className="text-noxara-warning"> · file missing</span>}
-                        {category === "modpack" && item.enabled && <span> · pack mods active</span>}
-                        {update && (
-                          <span className="text-noxara-white">
-                            {" "}
-                            · update: {update.latestVersion.versionNumber}
-                          </span>
-                        )}
+                  <li key={item.id}>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm text-noxara-text" title={item.name}>{item.name}</div>
+                      <div className="truncate text-xs text-noxara-muted">
+                        {!item.fileExists ? <span className="text-noxara-warning">File missing</span> : item.enabled ? item.version : `Off · ${item.version}`}
                       </div>
                     </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      {update && (
-                        <button
-                          onClick={() => handlePackUpdate(item.id, item.name, update.latestVersion.id)}
-                          disabled={updating}
-                          className="flex items-center gap-1 text-xs px-2 py-1 rounded transition-colors text-noxara-white bg-noxara-elevated border border-noxara-border-strong hover:bg-noxara-surface disabled:opacity-40"
-                        >
-                          <RefreshCw size={13} className={updating ? "animate-spin" : ""} />
-                          {updating ? "Updating…" : "Update"}
-                        </button>
-                      )}
-                      {category !== "modpack" && (
-                        <button
-                          onClick={() => handleToggle(item.id, item.enabled, item.name)}
-                          title={item.enabled ? "Disable" : "Enable"}
-                          className={`flex items-center gap-1 text-xs px-2 py-1 rounded transition-colors ${
-                            item.enabled
-                              ? "text-noxara-success hover:bg-noxara-success/10"
-                              : "text-noxara-muted hover:bg-noxara-surface"
-                          }`}
-                        >
-                          {item.enabled ? <ToggleRight size={15} /> : <ToggleLeft size={15} />}
-                          {item.enabled ? "Enabled" : "Disabled"}
-                        </button>
-                      )}
+                    {update && (
                       <button
-                        onClick={() => handleRemove(item.id, item.name)}
-                        className="text-noxara-muted hover:text-noxara-error p-1.5 transition-colors"
-                        aria-label={`Remove ${item.name}`}
+                        onClick={() => handlePackUpdate(item.id, item.name, update.latestVersion.id)}
+                        disabled={updating}
+                        className="yz-icon-btn"
+                        aria-label={`Update ${item.name}`}
+                        title={`Update to ${update.latestVersion.versionNumber}`}
                       >
-                        <Trash2 size={14} />
+                        <RefreshCw size={14} className={updating ? "animate-spin" : ""} />
                       </button>
-                    </div>
-                  </div>
+                    )}
+                    {category !== "modpack" && (
+                      <button
+                        onClick={() => handleToggle(item.id, item.enabled, item.name)}
+                        className="yz-icon-btn"
+                        aria-label={`${item.enabled ? "Disable" : "Enable"} ${item.name}`}
+                        title={item.enabled ? "Turn off" : "Turn on"}
+                      >
+                        {item.enabled ? <ToggleRight size={15} /> : <ToggleLeft size={15} />}
+                      </button>
+                    )}
+                    <button onClick={() => handleRemove(item.id, item.name)} className="yz-icon-btn" aria-label={`Remove ${item.name}`} title="Remove">
+                      <Trash2 size={14} />
+                    </button>
+                  </li>
                 );
               })}
-            </div>
+            </ul>
           )}
-        </div>
-      )}
-
+        </SidePanel>
+      </>}>
+      <div>
       <div className="relative mb-4">
         <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-noxara-muted" />
         <input
           value={query}
+          aria-label={`Search ${title.toLowerCase()}`}
           onChange={(e) => setQuery(e.target.value)}
           placeholder={`Search ${title.toLowerCase()} on Modrinth…`}
           className="yz-input w-full pl-9 pr-9"
@@ -351,27 +331,26 @@ export default function ContentPage({
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
-        <div className="flex gap-1 flex-wrap">
-          {needsLoader &&
-            LOADER_TABS.map((t) => (
+        {needsLoader && (
+          <div className="flex gap-3 flex-wrap">
+            {LOADER_TABS.map((t) => (
               <button
                 key={t.id}
                 onClick={() => setLoader(t.id)}
-                className={`px-3 py-1.5 rounded text-xs font-medium transition-colors duration-150 yz-focus-ring ${
-                  loader === t.id
-                    ? "bg-noxara-elevated text-noxara-white border border-noxara-border-strong"
-                    : "text-noxara-muted hover:text-noxara-text hover:bg-noxara-surface border border-transparent"
-                }`}
+                aria-pressed={loader === t.id}
+                className="yz-tab yz-btn-secondary text-xs"
               >
                 {t.label}
               </button>
             ))}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
+          </div>
+        )}
+        <div className={needsLoader ? "flex flex-wrap items-center gap-2" : "grid w-full grid-cols-2 gap-3"}>
           <select
             value={sort}
+            aria-label="Sort results"
             onChange={(e) => setSort(e.target.value as ModSearchSort)}
-            className="yz-select py-1.5 text-xs w-auto"
+            className={`yz-select py-1.5 text-xs ${needsLoader ? "w-auto" : "w-full"}`}
           >
             {SORT_OPTIONS.map((o) => (
               <option key={o.id} value={o.id}>
@@ -381,8 +360,9 @@ export default function ContentPage({
           </select>
           <select
             value={gameVersion}
+            aria-label="Minecraft version filter"
             onChange={(e) => setGameVersion(e.target.value)}
-            className="yz-select py-1.5 text-xs w-auto"
+            className={`yz-select py-1.5 text-xs ${needsLoader ? "w-auto" : "w-full"}`}
           >
             <option value="all">Any Minecraft version</option>
             {mcVersions.map((v) => (
@@ -462,7 +442,10 @@ export default function ContentPage({
         </>
       )}
 
-      {installTarget && (
+      </div>
+      </PageColumns>
+
+      <Presence open={!!installTarget}>{installTarget && (
         <ModDetailsModal
           mod={installTarget}
           moddableInstances={installableInstances}
@@ -475,18 +458,18 @@ export default function ContentPage({
           onInstall={handleInstall}
           onClose={() => setInstallTarget(null)}
         />
-      )}
+      )}</Presence>
 
-      {importTarget && (
+      <Presence open={!!importTarget}>{importTarget && (
         <ModpackImportModal
-          mrpackPath={importTarget}
+          packPath={importTarget}
           onClose={() => setImportTarget(null)}
           onImported={(instance) => {
             setImportTarget(null);
             navigate(`/instances/${instance.id}`);
           }}
         />
-      )}
+      )}</Presence>
     </div>
   );
 }

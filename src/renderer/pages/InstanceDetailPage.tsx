@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   Play,
   X,
@@ -21,6 +21,10 @@ import {
   Plus,
   Download,
   Star,
+  Info,
+  Image,
+  Puzzle,
+  Sparkles,
 } from "lucide-react";
 import type { BackupRecord, InstanceHealthReport, InstanceHealthCheck, InstanceRecord, JavaInstallation, ModrinthSearchHit } from "@shared/types/ipc";
 import { useLaunchStore, launchInstance } from "../stores/useLaunchStore";
@@ -29,14 +33,18 @@ import type { ConsoleLine } from "../stores/useLaunchStore";
 import { useModStore } from "../stores/useModStore";
 import { InstanceCover } from "../components/InstanceCover";
 import { ModDetailsModal } from "../components/ModDetailsModal";
+import { Presence } from "../components/Presence";
 import { CrashBanner } from "../components/CrashBanner";
 import { InstanceStateBadge } from "../components/InstanceStateBadge";
 import { friendlyErrorMessage } from "../lib/coreErrors";
 import { toggleInstanceFavorite } from "../lib/instanceFavorites";
-import { formatBytes } from "../utils/format";
+import { formatBytes, timeAgo } from "../utils/format";
+import { Facts, PageColumns, SidePanel } from "../components/PageParts";
+import { javaForMinecraft } from "../lib/javaNeeds";
 import { stripAnsi } from "../utils/consoleText";
 import { maxAllowedRamMb } from "../../shared/ram";
 import { toast } from "../stores/useToastStore";
+import { ModalFrame } from "../components/ModalFrame";
 
 const TABS = ["Overview", "Mods", "Backups", "Console"] as const;
 
@@ -102,7 +110,10 @@ export default function InstanceDetailPage() {
 
   useEffect(() => {
     if (!id) return;
-    window.noxara.listInstances().then((list) => setInstance(list.find((i) => i.id === id) ?? null));
+    window.noxara
+      .listInstances()
+      .then((list) => setInstance(list.find((i) => i.id === id) ?? null))
+      .catch((e) => setError(friendlyErrorMessage(e)));
   }, [id]);
 
   useEffect(() => {
@@ -135,14 +146,23 @@ export default function InstanceDetailPage() {
 
   async function handleDelete() {
     if (!id) return;
-    await window.noxara.deleteInstance(id);
-    navigate("/instances");
+    setConfirmDelete(false);
+    try {
+      await window.noxara.deleteInstance(id);
+      navigate("/instances");
+    } catch (e) {
+      toast.error("Couldn't delete the instance", friendlyErrorMessage(e));
+    }
   }
 
   async function handleDuplicate() {
     if (!id || !instance) return;
-    const copy = await window.noxara.duplicateInstance(id, `${instance.name} Copy`);
-    navigate(`/instances/${copy.id}`);
+    try {
+      const copy = await window.noxara.duplicateInstance(id, `${instance.name} Copy`);
+      navigate(`/instances/${copy.id}`);
+    } catch (e) {
+      toast.error("Couldn't duplicate the instance", friendlyErrorMessage(e));
+    }
   }
 
   const [exporting, setExporting] = useState(false);
@@ -164,7 +184,7 @@ export default function InstanceDetailPage() {
 
   if (!instance) {
     return (
-      <div className="p-4 md:p-6 max-w-5xl mx-auto">
+      <div className="yz-page">
         <div className="yz-card p-5 flex items-center gap-4 mb-6">
           <div className="yz-skeleton w-24 h-24 rounded-xl shrink-0" />
           <div className="flex-1 space-y-2.5">
@@ -188,14 +208,16 @@ export default function InstanceDetailPage() {
     );
   }
 
+  const neededJava = javaForMinecraft(instance.minecraftVersion);
+
   return (
-    <div className="p-4 md:p-6 max-w-5xl mx-auto">
-      <div className="yz-card p-5 flex flex-col sm:flex-row sm:items-center gap-4 mb-6">
+    <div className="yz-page">
+      <div className="yz-card p-5 flex flex-wrap items-center gap-4 mb-6">
         <InstanceCover
-          loader={instance.loader}
+          seed={instance.id}
           className="w-24 h-24 shrink-0 rounded-xl"
         />
-        <div className="min-w-0 flex-1">
+        <div className="min-w-[12rem] flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-xl md:text-2xl font-semibold text-noxara-white truncate">
               {instance.name}
@@ -212,7 +234,7 @@ export default function InstanceDetailPage() {
               : "Never played"}
           </p>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() =>
               instance &&
@@ -231,7 +253,7 @@ export default function InstanceDetailPage() {
               <X size={16} /> Kill Instance
             </button>
           ) : (
-            <button onClick={handlePlay} disabled={launching} className="yz-btn-primary px-5">
+            <button onClick={handlePlay} disabled={launching} className="yz-btn-primary yz-play">
               {launching ? (
                 <>
                   <Loader2 size={16} className="animate-spin" /> Launching…
@@ -291,14 +313,13 @@ export default function InstanceDetailPage() {
         />
       )}
 
-      <div className="flex gap-1 border-b border-noxara-border mb-4">
+      <div className="flex gap-3 border-b border-noxara-border mb-5 pb-4" aria-label="Instance sections">
         {TABS.map((t) => (
           <button
             key={t}
             onClick={() => setTab(t)}
-            className={`px-3 py-2 text-sm border-b-2 transition-colors ${
-              tab === t ? "border-noxara-white text-noxara-white" : "border-transparent text-noxara-muted hover:text-noxara-text"
-            }`}
+            aria-pressed={tab === t}
+            className="yz-tab yz-btn-secondary"
           >
             {t}
           </button>
@@ -306,8 +327,19 @@ export default function InstanceDetailPage() {
       </div>
 
       {tab === "Overview" && (
-        <div className="space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <PageColumns label="Instance details" aside={
+          <SidePanel title="Details" icon={Info}>
+            <Facts rows={[
+              ["Minecraft", instance.minecraftVersion],
+              ["Loader", loaderLabel(instance.loader, instance.loaderVersion)],
+              ["Java needed", neededJava ? `Java ${neededJava}` : "Checked at launch"],
+              ["Created", new Date(instance.createdAt).toLocaleDateString()],
+              ["Last played", timeAgo(instance.lastPlayedAt)],
+            ]} />
+          </SidePanel>
+        }>
+          <ContentsCard instance={instance} onOpenTab={setTab} />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <JavaSelector
               current={instance.javaPath}
               onChanged={async (javaPath) => {
@@ -320,7 +352,6 @@ export default function InstanceDetailPage() {
                 }
               }}
             />
-            <InfoRow label="Loader" value={loaderLabel(instance.loader, instance.loaderVersion)} />
             <MemoryEditor
               minRamMb={instance.minRamMb}
               maxRamMb={instance.maxRamMb}
@@ -334,8 +365,6 @@ export default function InstanceDetailPage() {
                 }
               }}
             />
-            <InfoRow label="Created" value={new Date(instance.createdAt).toLocaleDateString()} />
-            <InfoRow label="Last Played" value={instance.lastPlayedAt ? new Date(instance.lastPlayedAt).toLocaleString() : "Never"} />
           </div>
           <HealthCard
             health={health}
@@ -344,7 +373,7 @@ export default function InstanceDetailPage() {
             onCheck={handleCheckHealth}
             onRepair={handleRepair}
           />
-        </div>
+        </PageColumns>
       )}
 
       {tab === "Mods" && instance && <InstanceModsTab instance={instance} />}
@@ -373,6 +402,7 @@ export default function InstanceDetailPage() {
                 <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-noxara-muted" />
                 <input
                   value={consoleQuery}
+                  aria-label="Search console"
                   onChange={(e) => setConsoleQuery(e.target.value)}
                   placeholder="Search console…"
                   className="bg-noxara-elevated border border-noxara-border rounded text-xs pl-7 pr-2 py-1 w-40 focus:border-noxara-border-strong outline-none text-noxara-text placeholder:text-noxara-muted"
@@ -447,29 +477,46 @@ export default function InstanceDetailPage() {
         </div>
       )}
 
-      {confirmDelete && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50">
+      <Presence open={confirmDelete}>
+        <ModalFrame label={`Delete ${instance.name}`} onClose={() => setConfirmDelete(false)}>
           <div className="yz-card p-6 max-w-sm">
             <h2 className="text-sm font-semibold mb-2">Delete {instance.name}?</h2>
             <p className="text-sm text-noxara-muted mb-5">
-              This removes mods, configs, worlds, screenshots, and settings for this instance. This can't be undone.
+              This removes its mods, configs, worlds, screenshots, settings and backups. This can't be undone.
             </p>
             <div className="flex justify-end gap-2">
               <button onClick={() => setConfirmDelete(false)} className="yz-btn-ghost">Cancel</button>
               <button onClick={handleDelete} className="yz-btn-danger">Delete</button>
             </div>
           </div>
-        </div>
-      )}
+        </ModalFrame>
+      </Presence>
     </div>
   );
 }
 
-function InfoRow({ label, value }: { label: string; value: string }) {
+/** What is inside the instance, each box opens the place to manage it. */
+function ContentsCard({ instance, onOpenTab }: { instance: InstanceRecord; onOpenTab: (tab: (typeof TABS)[number]) => void }) {
+  const [counts, setCounts] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    let cancelled = false;
+    const count = (name: string, list: Promise<unknown[]>) =>
+      list.then((items) => { if (!cancelled) setCounts((prev) => ({ ...prev, [name]: items.length })); }).catch(() => undefined);
+    void count("mods", window.noxara.listInstalledMods(instance.id));
+    void count("resourcepacks", window.noxara.listInstalledContent(instance.id, "resourcepack"));
+    void count("shaders", window.noxara.listInstalledContent(instance.id, "shader"));
+    void count("backups", window.noxara.listBackups(instance.id));
+    return () => { cancelled = true; };
+  }, [instance.id]);
+
+  const number = (name: string) => counts[name] ?? "–";
   return (
-    <div className="yz-card px-4 py-3">
-      <div className="yz-label mb-1">{label}</div>
-      <div className="text-sm text-noxara-text">{value}</div>
+    <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+      <button onClick={() => onOpenTab("Mods")} className="yz-card yz-tile yz-count"><Puzzle size={16} /><b>{number("mods")}</b><span>Mods</span></button>
+      <Link to="/resourcepacks" className="yz-card yz-tile yz-count"><Image size={16} /><b>{number("resourcepacks")}</b><span>Resource packs</span></Link>
+      <Link to="/shaders" className="yz-card yz-tile yz-count"><Sparkles size={16} /><b>{number("shaders")}</b><span>Shaders</span></Link>
+      <button onClick={() => onOpenTab("Backups")} className="yz-card yz-tile yz-count"><Archive size={16} /><b>{number("backups")}</b><span>Backups</span></button>
     </div>
   );
 }
@@ -617,6 +664,7 @@ function JavaSelector({
       <select
         className="yz-select w-full text-xs"
         value={pinnedMissing ? "__missing" : (current ?? "")}
+        aria-label="Java runtime"
         onChange={handleChange}
         disabled={saving}
       >
@@ -847,7 +895,7 @@ function InstanceModsTab({ instance }: { instance: InstanceRecord }) {
 
   if (isVanilla) {
     return (
-      <div className="yz-card p-10 text-center text-sm text-noxara-muted">
+      <div className="yz-card yz-empty p-10 text-center text-sm text-noxara-muted">
         Vanilla instances can't run mods. Create a Fabric or Forge instance to
         install mods.
       </div>
@@ -887,13 +935,13 @@ function InstanceModsTab({ instance }: { instance: InstanceRecord }) {
           </button>
         </div>
         {installed.length === 0 ? (
-          <div className="yz-card p-6 text-center text-sm text-noxara-muted">
+          <div className="yz-card yz-empty p-6 text-center text-sm text-noxara-muted">
             This instance doesn't have any mods yet. Search below to add some.
           </div>
         ) : (
           <div className="space-y-1.5">
             {installed.map((mod) => (
-              <div key={mod.id} className="yz-card px-3.5 py-2.5 flex items-center justify-between">
+              <div key={mod.id} className="yz-card yz-tile px-3.5 py-2.5 flex items-center justify-between">
                 <div className="min-w-0">
                   <div className="text-sm text-noxara-text truncate">{mod.name}</div>
                   <div className="text-xs text-noxara-muted">
@@ -918,6 +966,7 @@ function InstanceModsTab({ instance }: { instance: InstanceRecord }) {
           <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-noxara-muted" />
           <input
             value={query}
+            aria-label="Search mods for this instance"
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search Modrinth…"
             className="yz-input w-full pl-9 pr-9"
@@ -947,10 +996,10 @@ function InstanceModsTab({ instance }: { instance: InstanceRecord }) {
               const already = installed.some((m) => m.sourceId === mod.projectId);
               const key = `${instance.id}:${mod.projectId}`;
               return (
-                <div key={mod.projectId} className="yz-card px-3.5 py-2.5 flex items-center justify-between gap-3">
+                <div key={mod.projectId} className="yz-card yz-tile px-3.5 py-2.5 flex items-center justify-between gap-3">
                   <div className="min-w-0 flex items-center gap-2.5">
                     <div className="w-8 h-8 rounded bg-noxara-elevated border border-noxara-border overflow-hidden shrink-0">
-                      {mod.iconUrl && <img src={mod.iconUrl} alt="" className="w-full h-full object-cover" />}
+                      {mod.iconUrl && <img src={mod.iconUrl} alt="" className="yz-content-logo w-full h-full object-cover" />}
                     </div>
                     <div className="min-w-0">
                       <div className="text-sm text-noxara-text truncate">{mod.title}</div>
@@ -975,7 +1024,7 @@ function InstanceModsTab({ instance }: { instance: InstanceRecord }) {
         )}
       </div>
 
-      {detailsMod && (
+      <Presence open={!!detailsMod}>{detailsMod && (
         <ModDetailsModal
           mod={detailsMod}
           moddableInstances={[instance]}
@@ -984,7 +1033,7 @@ function InstanceModsTab({ instance }: { instance: InstanceRecord }) {
           onInstall={handleInstall}
           onClose={() => setDetailsMod(null)}
         />
-      )}
+      )}</Presence>
     </div>
   );
 }
@@ -1068,7 +1117,8 @@ function BackupsTab({ instanceId }: { instanceId: string }) {
         <div className="yz-label mb-1.5">Create a backup</div>
         <div className="flex gap-2">
           <input
-            value={label}
+              value={label}
+              aria-label="Backup label"
             onChange={(e) => setLabel(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") handleCreate();
@@ -1100,7 +1150,7 @@ function BackupsTab({ instanceId }: { instanceId: string }) {
           ))}
         </div>
       ) : backups.length === 0 ? (
-        <div className="yz-card px-4 py-6 text-center text-sm text-noxara-muted">
+        <div className="yz-card yz-empty px-4 py-6 text-center text-sm text-noxara-muted">
           <Archive size={20} className="mx-auto mb-2 text-noxara-subtle" />
           No backups yet. Create one to snapshot this instance.
         </div>

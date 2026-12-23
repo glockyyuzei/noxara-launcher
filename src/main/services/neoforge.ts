@@ -31,16 +31,6 @@ export async function getNeoForgeVersions(mcVersion: string): Promise<NeoForgeVe
   }));
 }
 
-/** Picks NeoForge's own "recommended" build, falling back to "latest", then the newest
- * published build if neither tag is available for this Minecraft version. */
-export async function getRecommendedNeoForgeVersion(mcVersion: string): Promise<NeoForgeVersion> {
-  const versions = await getNeoForgeVersions(mcVersion);
-  if (versions.length === 0) {
-    throw new Error(`NeoForge has no published builds for Minecraft ${mcVersion}`);
-  }
-  return versions.find((v) => v.recommended) ?? versions.find((v) => v.latest) ?? versions[0];
-}
-
 /**
  * Runs the real NeoForge installer pipeline (Forge-derived) for
  * (mcVersion, fullNeoForgeVersion) and returns a launchable VersionDetail merged onto

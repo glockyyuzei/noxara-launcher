@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Search, X, SearchX, TriangleAlert } from "lucide-react";
+import { Link } from "react-router-dom";
+import { PackageCheck, Search, X, SearchX, TriangleAlert } from "lucide-react";
 import type {
   InstanceRecord,
   ModEnvironment,
@@ -11,8 +12,11 @@ import type {
 import { useModStore } from "../stores/useModStore";
 import { ModCard } from "../components/ModCard";
 import { ModDetailsModal } from "../components/ModDetailsModal";
+import { Presence } from "../components/Presence";
 import { EmptyState } from "../components/EmptyState";
 import { PageHeader } from "../components/PageHeader";
+import { PageColumns, SidePanel, StatRow } from "../components/PageParts";
+import { TargetPanel } from "../components/TargetPanel";
 import { toast } from "../stores/useToastStore";
 
 const LOADER_TABS: { id: ModLoader | "all"; label: string }[] = [
@@ -67,18 +71,23 @@ export default function ModsPage() {
   } = useModStore();
 
   const [instances, setInstances] = useState<InstanceRecord[]>([]);
+  const [selectedId, setSelectedId] = useState("");
   const [installTarget, setInstallTarget] = useState<ModrinthSearchHit | null>(null);
   const [mcVersions, setMcVersions] = useState<string[]>([]);
   const [categories, setCategories] = useState<ModrinthCategory[]>([]);
   const debounceRef = useRef<ReturnType<typeof setTimeout>>();
 
   useEffect(() => {
-    window.noxara.listInstances().then(setInstances);
+    window.noxara
+      .listInstances()
+      .then(setInstances)
+      .catch((e) => toast.error("Couldn't load your instances", e instanceof Error ? e.message : undefined));
     // Real, current version list from Mojang's manifest — never hardcoded, so this
     // stays correct as new Minecraft versions ship.
-    window.noxara.getVersionManifest().then((manifest) => {
-      setMcVersions(manifest.versions.filter((v) => v.type === "release").map((v) => v.id));
-    });
+    window.noxara
+      .getVersionManifest()
+      .then((manifest) => setMcVersions(manifest.versions.filter((v) => v.type === "release").map((v) => v.id)))
+      .catch(() => setMcVersions([])); // offline: the filter only offers "any"
     // Real category list from Modrinth's tag endpoint.
     window.noxara.getModCategories().then(setCategories).catch(() => setCategories([]));
     search();
@@ -102,6 +111,11 @@ export default function ModsPage() {
     [instances]
   );
 
+  const selected = moddableInstances.find((i) => i.id === selectedId) ?? moddableInstances[0] ?? null;
+  const installedMods = selected ? installedByInstance[selected.id] ?? [] : [];
+  const totalInstalled = moddableInstances.reduce((sum, i) => sum + (installedByInstance[i.id]?.length ?? 0), 0);
+  const filtered = loader !== "all" || gameVersion !== "all" || category !== "all" || environment !== "all";
+
   function isInstalledAnywhere(projectId: string): boolean {
     return Object.values(installedByInstance).some((mods) =>
       mods.some((m) => m.sourceId === projectId)
@@ -119,13 +133,54 @@ export default function ModsPage() {
   }
 
   return (
-    <div className="p-4 md:p-6 max-w-4xl mx-auto">
+    <div className="yz-page">
       <PageHeader title="Mods" subtitle="Browse and install mods from Modrinth." />
+
+      <StatRow stats={[
+        { label: "Mods on Modrinth", value: searching && !totalHits ? "…" : totalHits.toLocaleString(), hint: query || filtered ? "Matching your search" : "All results" },
+        { label: "Installed here", value: installedMods.length, hint: selected?.name ?? "No modded instance yet" },
+        { label: "Installed in total", value: totalInstalled, hint: `Across ${moddableInstances.length} modded instance${moddableInstances.length === 1 ? "" : "s"}` },
+        { label: "Missing files", value: installedMods.filter((m) => !m.fileExists).length, hint: "Repair puts them back" },
+      ]} />
+
+      <PageColumns label="Installed mods" aside={<>
+        <TargetPanel
+          instances={moddableInstances}
+          selected={selected}
+          onSelect={setSelectedId}
+          emptyText="Mods need an instance with Fabric, Forge, NeoForge or Quilt."
+        />
+        <SidePanel
+          title={`Installed (${installedMods.length})`}
+          icon={PackageCheck}
+          action={selected && <Link to={`/instances/${selected.id}`} className="text-xs text-noxara-muted hover:text-noxara-text yz-focus-ring">Manage</Link>}
+        >
+          {installedMods.length === 0 ? (
+            <p className="text-xs text-noxara-muted">No mods in this instance yet. Pick one from the list to add it.</p>
+          ) : (
+            <ul className="yz-installed">
+              {installedMods.slice(0, 10).map((m) => (
+                <li key={m.id}>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm text-noxara-text" title={m.name}>{m.name}</div>
+                    <div className="truncate text-xs text-noxara-muted">
+                      {m.fileExists ? m.version : <span className="text-noxara-warning">File missing</span>}
+                    </div>
+                  </div>
+                </li>
+              ))}
+              {installedMods.length > 10 && <li className="text-xs text-noxara-muted">and {installedMods.length - 10} more</li>}
+            </ul>
+          )}
+        </SidePanel>
+      </>}>
+      <div>
 
       <div className="relative mb-4">
         <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-noxara-muted" />
         <input
           value={query}
+          aria-label="Search mods"
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Search Modrinth…"
           className="yz-input w-full pl-9 pr-9"
@@ -141,26 +196,26 @@ export default function ModsPage() {
         )}
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
-        <div className="flex gap-1 flex-wrap">
+      <div className="mb-3">
+        <div className="flex gap-3 flex-wrap">
           {LOADER_TABS.map((t) => (
             <button
               key={t.id}
               onClick={() => setLoader(t.id)}
-              className={`px-3 py-1.5 rounded text-xs font-medium transition-colors duration-150 yz-focus-ring ${
-                loader === t.id
-                  ? "bg-noxara-elevated text-noxara-white border border-noxara-border-strong"
-                  : "text-noxara-muted hover:text-noxara-text hover:bg-noxara-surface border border-transparent"
-              }`}
+              aria-pressed={loader === t.id}
+              className="yz-tab yz-btn-secondary text-xs"
             >
               {t.label}
             </button>
           ))}
         </div>
+      </div>
+      <div className="mb-5 grid grid-cols-2 gap-3 xl:grid-cols-4">
         <select
           value={sort}
+          aria-label="Sort mods"
           onChange={(e) => setSort(e.target.value as ModSearchSort)}
-          className="yz-select py-1.5 text-xs w-auto"
+          className="yz-select w-full text-xs"
         >
           {SORT_OPTIONS.map((o) => (
             <option key={o.id} value={o.id}>
@@ -170,8 +225,9 @@ export default function ModsPage() {
         </select>
         <select
           value={gameVersion}
+          aria-label="Minecraft version filter"
           onChange={(e) => setGameVersion(e.target.value)}
-          className="yz-select py-1.5 text-xs w-auto"
+          className="yz-select w-full text-xs"
         >
           <option value="all">Any Minecraft version</option>
           {mcVersions.map((v) => (
@@ -182,8 +238,9 @@ export default function ModsPage() {
         </select>
         <select
           value={category}
+          aria-label="Category filter"
           onChange={(e) => setCategory(e.target.value)}
-          className="yz-select py-1.5 text-xs w-auto"
+          className="yz-select w-full text-xs"
         >
           <option value="all">Any category</option>
           {categories.map((c) => (
@@ -194,8 +251,9 @@ export default function ModsPage() {
         </select>
         <select
           value={environment}
+          aria-label="Environment filter"
           onChange={(e) => setEnvironment(e.target.value as ModEnvironment)}
-          className="yz-select py-1.5 text-xs w-auto"
+          className="yz-select w-full text-xs"
         >
           {ENVIRONMENT_OPTIONS.map((o) => (
             <option key={o.id} value={o.id}>
@@ -289,17 +347,21 @@ export default function ModsPage() {
         </>
       )}
 
-      {installTarget && (
+      </div>
+      </PageColumns>
+
+      <Presence open={!!installTarget}>{installTarget && (
         <ModDetailsModal
           mod={installTarget}
           moddableInstances={moddableInstances}
           installingKeys={installingKeys}
+          initialInstance={selected ?? undefined}
           browseLoader={loader}
           browseGameVersion={gameVersion}
           onInstall={handleInstall}
           onClose={() => setInstallTarget(null)}
         />
-      )}
+      )}</Presence>
     </div>
   );
 }

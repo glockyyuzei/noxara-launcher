@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 use std::process::Stdio;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::BufReader;
 use tokio::process::Command;
 
 use crate::downloads::{download_batch, DownloadTask};
@@ -26,6 +26,36 @@ use crate::mojang::{DownloadArtifact, Library, LibraryDownloads, VersionDetail};
 use crate::protocol::write_event;
 
 const MAVEN_BASE: &str = "https://maven.minecraftforge.net";
+
+fn installer_url(group: &str, version: &str, prefix: &str) -> String {
+    let base = if group.starts_with("net/neoforged/") {
+        "https://maven.neoforged.net/releases"
+    } else {
+        MAVEN_BASE
+    };
+    format!("{base}/{group}/{version}/{prefix}-{version}-installer.jar")
+}
+
+fn merge_arguments(parent: Option<&Value>, child: &Value) -> Value {
+    let mut merged = parent.cloned().unwrap_or_else(|| serde_json::json!({}));
+    for kind in ["jvm", "game"] {
+        if let Some(args) = child.get(kind).and_then(Value::as_array) {
+            let mut inherited = merged.get(kind).and_then(Value::as_array).cloned().unwrap_or_default();
+            inherited.extend(args.iter().cloned());
+            merged[kind] = Value::Array(inherited);
+        }
+    }
+    merged
+}
+
+fn library_identity(name: &str) -> String {
+    let (coordinate, extension) = name.rsplit_once('@').unwrap_or((name, "jar"));
+    let parts: Vec<_> = coordinate.split(':').collect();
+    if parts.len() < 3 {
+        return name.to_string();
+    }
+    format!("{}:{}:{}@{}", parts[0], parts[1], parts.get(3).unwrap_or(&""), extension)
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ForgeVersion {
@@ -142,6 +172,8 @@ fn classpath_separator() -> &'static str {
     }
 }
 
+const MAX_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
+
 /// Reads the `Main-Class:` attribute out of a jar's META-INF/MANIFEST.MF.
 fn read_main_class(jar_path: &Path) -> Result<String> {
     let file = std::fs::File::open(jar_path)
@@ -171,8 +203,7 @@ fn extract_entry_from_jar(jar_path: &Path, entry_name: &str, dest: &Path) -> Res
     let mut entry = archive
         .by_name(entry_name)
         .with_context(|| format!("{} has no entry {entry_name}", jar_path.display()))?;
-    let mut buf = Vec::with_capacity(entry.size() as usize);
-    entry.read_to_end(&mut buf)?;
+    let buf = crate::paths::read_capped(&mut entry, MAX_ENTRY_BYTES)?;
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -186,9 +217,8 @@ fn read_entry_to_string(jar_path: &Path, entry_name: &str) -> Result<String> {
     let mut entry = archive
         .by_name(entry_name)
         .with_context(|| format!("installer jar has no {entry_name}"))?;
-    let mut s = String::new();
-    entry.read_to_string(&mut s)?;
-    Ok(s)
+    let bytes = crate::paths::read_capped(&mut entry, 32 * 1024 * 1024)?;
+    String::from_utf8(bytes).with_context(|| format!("{entry_name} is not text"))
 }
 
 fn jar_has_entry(jar_path: &Path, entry_name: &str) -> bool {
@@ -209,13 +239,19 @@ fn resolve_data_value(
     libraries_dir: &Path,
     work_dir: &Path,
 ) -> Result<String> {
+    if let Some(literal) = raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        return Ok(literal.to_string());
+    }
     if raw.starts_with('[') && raw.ends_with(']') {
         let coord = &raw[1..raw.len() - 1];
         let rel = maven_coord_to_path(coord);
         return Ok(libraries_dir.join(rel).to_string_lossy().to_string());
     }
     if let Some(entry_path) = raw.strip_prefix('/') {
-        let dest = work_dir.join("extracted").join(entry_path);
+        let safe = crate::paths::safe_relative(entry_path).ok_or_else(|| {
+            crate::net::blocked("blocked-path", "The loader installer listed a file outside its folder".into())
+        })?;
+        let dest = work_dir.join("extracted").join(safe);
         if !dest.is_file() {
             extract_entry_from_jar(installer_jar, entry_path, &dest)?;
         }
@@ -371,15 +407,15 @@ async fn run_processors(
 
         let tx_out = tx.clone();
         let out_task = tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            let mut reader = BufReader::new(stdout);
+            while let Some(line) = crate::launch::next_text_line(&mut reader).await {
                 let _ = tx_out.send(line);
             }
         });
         let tx_err = tx.clone();
         let err_task = tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            let mut reader = BufReader::new(stderr);
+            while let Some(line) = crate::launch::next_text_line(&mut reader).await {
                 let _ = tx_err.send(line);
             }
         });
@@ -466,6 +502,9 @@ pub async fn install(
     jar_prefix: &str,
     loader_name: &str,
 ) -> Result<VersionDetail> {
+    if !crate::paths::is_safe_name(full_forge_version) {
+        bail!("{full_forge_version} is not a valid {loader_name} version");
+    }
     std::fs::create_dir_all(work_dir).context("failed to create Forge install working directory")?;
 
     // Forge's processors are expensive (real Java subprocesses, sometimes 10s of
@@ -476,31 +515,45 @@ pub async fn install(
     // what's already on disk instead of reinstalling on every single launch.
     let marker_path = libraries_dir
         .join(".forge-installed")
+        // v2 resolves inherited arguments; separate artifact families so the
+        // fork-point Forge and NeoForge versions cannot share a launch profile.
+        .join("v2")
+        .join(maven_group_path)
         .join(format!("{full_forge_version}.json"));
     if marker_path.is_file() {
         if let Ok(cached) = std::fs::read_to_string(&marker_path) {
             if let Ok(detail) = serde_json::from_str::<VersionDetail>(&cached) {
-                emit_progress(task_id, "complete", format!("{loader_name} already installed — reusing it"));
-                return Ok(detail);
+                let libraries_present = detail.libraries.iter()
+                    .filter(|lib| crate::launch::rules_allow(&lib.rules))
+                    .filter(|lib| lib.downloads.as_ref().and_then(|d| d.artifact.as_ref()).is_some())
+                    .all(|lib| libraries_dir.join(maven_coord_to_path(&lib.name)).is_file());
+                if libraries_present {
+                    emit_progress(task_id, "complete", format!("{loader_name} already installed — reusing it"));
+                    return Ok(detail);
+                }
             }
         }
     }
 
-    let installer_url = format!(
-        "{MAVEN_BASE}/{maven_group_path}/{full_forge_version}/{jar_prefix}-{full_forge_version}-installer.jar"
-    );
+    let installer_url = installer_url(maven_group_path, full_forge_version, jar_prefix);
     let installer_path = work_dir.join(format!("{jar_prefix}-{full_forge_version}-installer.jar"));
 
     emit_progress(task_id, "download", format!("Downloading {loader_name} installer…"));
     if !installer_path.is_file() {
-        let resp = client
-            .get(&installer_url)
-            .send()
+        // The installer runs code on this computer, so compare it with the hash the
+        // server publishes before it is saved.
+        let bytes = crate::net::get_bytes(client, &installer_url, MAX_ENTRY_BYTES as usize)
             .await
-            .with_context(|| format!("failed to download {loader_name} installer from {installer_url}"))?
-            .error_for_status()
-            .with_context(|| format!("{loader_name} has no installer published at {installer_url} — check the Minecraft/loader version pair"))?;
-        let bytes = resp.bytes().await?;
+            .with_context(|| format!("could not download the {loader_name} installer — check the Minecraft/loader version pair"))?;
+        if let Some(expected) = crate::net::published_sha1(client, &installer_url).await? {
+            use sha1::{Digest, Sha1};
+            if hex::encode(Sha1::digest(&bytes)) != expected {
+                return Err(crate::net::blocked(
+                    "bad-checksum",
+                    format!("The {loader_name} {full_forge_version} installer did not match its checksum"),
+                ));
+            }
+        }
         std::fs::write(&installer_path, &bytes)?;
     }
 
@@ -581,17 +634,17 @@ pub async fn install(
     if let Some(main_class) = forge_version_json.get("mainClass").and_then(Value::as_str) {
         merged.main_class = main_class.to_string();
     }
-    if forge_version_json.get("arguments").is_some() {
-        merged.arguments = forge_version_json.get("arguments").cloned();
+    if let Some(arguments) = forge_version_json.get("arguments") {
+        merged.arguments = Some(merge_arguments(merged.arguments.as_ref(), arguments));
     }
     if let Some(legacy) = forge_version_json.get("minecraftArguments").and_then(Value::as_str) {
         merged.legacy_arguments = Some(legacy.to_string());
     }
 
     let mut forge_libs: Vec<Library> = launch_libraries.iter().filter_map(json_value_to_library).collect();
-    let mut seen: std::collections::HashSet<String> = forge_libs.iter().map(|l| l.name.clone()).collect();
+    let mut seen: std::collections::HashSet<String> = forge_libs.iter().map(|l| library_identity(&l.name)).collect();
     for lib in &merged.libraries {
-        if seen.insert(lib.name.clone()) {
+        if seen.insert(library_identity(&lib.name)) {
             forge_libs.push(lib.clone());
         }
     }
@@ -612,6 +665,74 @@ pub async fn install(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn install_rebuilds_old_cache_and_overrides_inherited_library_versions() {
+        use std::io::Write;
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("noxara-installer-regression-{}-{nonce}", std::process::id()));
+        let work = root.join("work");
+        let libraries = root.join("libraries");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(libraries.join(".forge-installed")).unwrap();
+        let vanilla: VersionDetail = serde_json::from_value(serde_json::json!({
+            "id": "1.21.1", "mainClass": "Main", "assets": "17",
+            "libraries": [
+                {"name": "org.ow2.asm:asm:9.5"},
+                {"name": "example:natives:1:windows"}
+            ],
+            "arguments": {"jvm": ["-Djava.library.path=${natives_directory}", "-cp", "${classpath}"], "game": ["--username", "${auth_player_name}"]},
+            "downloads": {"client": {"url": "", "sha1": "", "size": 0}},
+            "assetIndex": {"id": "17", "url": "", "sha1": "", "size": 0}
+        })).unwrap();
+        // Old cache entries predate argument inheritance and are shared by loader family.
+        std::fs::write(libraries.join(".forge-installed/21.1.1.json"), serde_json::to_vec(&vanilla).unwrap()).unwrap();
+        let file = std::fs::File::create(work.join("neoforge-21.1.1-installer.jar")).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("install_profile.json", options).unwrap();
+        zip.write_all(br#"{"json":"/version.json","libraries":[],"processors":[]}"#).unwrap();
+        zip.start_file("version.json", options).unwrap();
+        zip.write_all(br#"{
+            "id":"neoforge-21.1.1", "mainClass":"BootstrapLauncher",
+            "arguments":{"jvm":["--add-modules","ALL-MODULE-PATH"],"game":["--launchTarget","forgeclient"]},
+            "libraries":[
+                {"name":"org.ow2.asm:asm:9.7","downloads":{"artifact":{"url":"","sha1":"","size":0}}},
+                {"name":"example:natives:2:linux","downloads":{"artifact":{"url":"","sha1":"","size":0}}}
+            ]
+        }"#).unwrap();
+        zip.finish().unwrap();
+        let detail = install(&reqwest::Client::new(), "fixture", "1.21.1", "21.1.1",
+            "unused-java", &libraries, &work, &root.join("client.jar"), &vanilla,
+            "net/neoforged/neoforge", "neoforge", "NeoForge").await.unwrap();
+        assert_eq!(detail.main_class, "BootstrapLauncher");
+        let names: Vec<&str> = detail.libraries.iter().map(|lib| lib.name.as_str()).collect();
+        assert_eq!(names, ["org.ow2.asm:asm:9.7", "example:natives:2:linux", "example:natives:1:windows"]);
+        assert_eq!(detail.arguments.as_ref().unwrap()["jvm"], serde_json::json!([
+            "-Djava.library.path=${natives_directory}", "-cp", "${classpath}", "--add-modules", "ALL-MODULE-PATH"
+        ]));
+        for name in ["org.ow2.asm:asm:9.7", "example:natives:2:linux"] {
+            let path = libraries.join(maven_coord_to_path(name));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"fixture").unwrap();
+        }
+        // The TS caller chooses a fresh work directory on every launch. A valid
+        // marker must bypass installer downloads even when that directory is empty.
+        let cached = install(&reqwest::Client::new(), "fixture", "1.21.1", "21.1.1",
+            "unused-java", &libraries, &root.join("next-launch"), &root.join("client.jar"), &vanilla,
+            "net/neoforged/neoforge", "neoforge", "NeoForge").await.unwrap();
+        assert_eq!(serde_json::to_value(&cached).unwrap(), serde_json::to_value(&detail).unwrap());
+        std::fs::remove_file(libraries.join("org/ow2/asm/asm/9.7/asm-9.7.jar")).unwrap();
+        let marker = libraries.join(".forge-installed/v2/net/neoforged/neoforge/21.1.1.json");
+        let mut stale = cached;
+        stale.main_class = "StaleCache".into();
+        std::fs::write(marker, serde_json::to_vec(&stale).unwrap()).unwrap();
+        let repaired = install(&reqwest::Client::new(), "fixture", "1.21.1", "21.1.1",
+            "unused-java", &libraries, &work, &root.join("client.jar"), &vanilla,
+            "net/neoforged/neoforge", "neoforge", "NeoForge").await.unwrap();
+        assert_eq!(repaired.main_class, "BootstrapLauncher", "missing library must invalidate marker");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// The Electron main process reads forge.install.progress as camelCase
     /// (taskId, stage, message). Regression guard against snake_case keys.
     #[test]
@@ -626,5 +747,49 @@ mod tests {
         assert!(json.contains("\"stage\""), "got: {json}");
         assert!(json.contains("\"message\""), "got: {json}");
         assert!(!json.contains("task_id"), "got: {json}");
+    }
+
+    #[test]
+    fn installer_data_unquotes_literal_values() {
+        assert_eq!(resolve_data_value("'1.21.1'", Path::new("unused"), Path::new("libs"), Path::new("work")).unwrap(), "1.21.1");
+        assert_eq!(resolve_data_value("'client'", Path::new("unused"), Path::new("libs"), Path::new("work")).unwrap(), "client");
+    }
+
+    #[test]
+    fn installer_data_cannot_leave_the_work_folder() {
+        for bad in ["/../../evil.jar", "/a/../../b", "/C:/evil.jar"] {
+            assert!(resolve_data_value(bad, Path::new("unused"), Path::new("libs"), Path::new("work")).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn neoforge_installer_uses_neoforged_repository() {
+        assert_eq!(installer_url("net/neoforged/neoforge", "21.1.1", "neoforge"),
+            "https://maven.neoforged.net/releases/net/neoforged/neoforge/21.1.1/neoforge-21.1.1-installer.jar");
+        assert_eq!(installer_url("net/neoforged/forge", "1.20.1-47.1.106", "forge"),
+            "https://maven.neoforged.net/releases/net/neoforged/forge/1.20.1-47.1.106/forge-1.20.1-47.1.106-installer.jar");
+        assert_eq!(installer_url("net/minecraftforge/forge", "1.20.1-47.4.0", "forge"),
+            "https://maven.minecraftforge.net/net/minecraftforge/forge/1.20.1-47.4.0/forge-1.20.1-47.4.0-installer.jar");
+    }
+
+    #[test]
+    fn loader_inherits_vanilla_jvm_and_game_arguments() {
+        let parent = serde_json::json!({
+            "jvm": ["-Djava.library.path=${natives_directory}", "-cp", "${classpath}"],
+            "game": ["--username", "${auth_player_name}", {"rules": [], "value": "--demo"}]
+        });
+        let child = serde_json::json!({
+            "jvm": ["-DignoreList=bootstraplauncher", "--add-modules", "ALL-MODULE-PATH"],
+            "game": ["--launchTarget", "forgeclient"]
+        });
+        let result = merge_arguments(Some(&parent), &child);
+        assert_eq!(result["jvm"], serde_json::json!([
+            "-Djava.library.path=${natives_directory}", "-cp", "${classpath}",
+            "-DignoreList=bootstraplauncher", "--add-modules", "ALL-MODULE-PATH"
+        ]));
+        assert_eq!(result["game"], serde_json::json!([
+            "--username", "${auth_player_name}", {"rules": [], "value": "--demo"},
+            "--launchTarget", "forgeclient"
+        ]));
     }
 }

@@ -22,11 +22,6 @@ coreBridge.on("game.exit", () => {
   runningGames = Math.max(0, runningGames - 1);
 });
 
-/** How many Minecraft processes the core currently supervises (real process state). */
-export function runningGameCount(): number {
-  return runningGames;
-}
-
 /** Applies the debug-mode log level. Must run BEFORE coreBridge.start() to take effect. */
 export function applyDebugLogLevel(): void {
   process.env.NOXARA_LOG = getSettings().debugMode ? "debug" : "info";
@@ -43,17 +38,19 @@ export function applyStartOnBoot(): void {
 /** Connects/disconnects Discord Rich Presence based on the `discordRpc` setting.
  * Reapplied at startup and whenever the setting changes (see the settings IPC handler). */
 export function applyDiscordPresence(): void {
-  if (getSettings().discordRpc) {
+  const settings = getSettings();
+  if (settings.discordRpc && settings.discordServerPrivacy !== "disabled") {
+    presence.setPrivacy(settings.discordServerPrivacy);
     presence.start();
   } else {
     presence.stop();
+    presence.setPrivacy(settings.discordServerPrivacy);
   }
 }
 
 function trayIcon(): Electron.NativeImage {
   const candidates = [
-    path.join(app.getAppPath(), "dist", "renderer", "noxara_banner.png"),
-    path.join(app.getAppPath(), "src", "renderer", "public", "noxara_banner.png"),
+    path.join(app.getAppPath(), "assets", "icons", "noxara-icon.png"),
   ];
   for (const candidate of candidates) {
     const img = nativeImage.createFromPath(candidate);

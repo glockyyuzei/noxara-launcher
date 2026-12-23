@@ -126,9 +126,15 @@ function enrichSpeed(activity: ActivityRecord): ActivityRecord {
   const isActive = activity.status !== "completed" && activity.status !== "failed" && activity.status !== "cancelled";
   if (!isActive || activity.progress.currentBytes === undefined) return activity;
   const { speedBytesPerSec, etaSeconds } = estimateSpeed(activity.id, activity.progress.currentBytes, activity.progress.totalBytes);
+  // The backend knows the real transfer rate when it reports one; only fill gaps
+  // with the local estimator so real telemetry is never overwritten.
   return {
     ...activity,
-    progress: { ...activity.progress, speedBytesPerSec, etaSeconds },
+    progress: {
+      ...activity.progress,
+      speedBytesPerSec: activity.progress.speedBytesPerSec ?? speedBytesPerSec,
+      etaSeconds: activity.progress.etaSeconds ?? etaSeconds,
+    },
   };
 }
 

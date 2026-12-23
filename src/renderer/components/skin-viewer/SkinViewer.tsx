@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import * as THREE from "three";
+import { motionAllowed } from "../../lib/motion";
 import { PlayerModel, type SkinModel, type AnimationType } from "./playerModel";
 
 export interface SkinViewerProps {
@@ -8,6 +9,9 @@ export interface SkinViewerProps {
   model: SkinModel;
   animationEnabled: boolean;
   animationType: AnimationType;
+  /** Camera distance in model units. Smaller stages (e.g. the home profile card) pass a
+   * larger value so the whole player fits. Defaults to the Skins-page framing. */
+  cameraDistance?: number;
   className?: string;
 }
 
@@ -25,18 +29,21 @@ const MAX_DISTANCE = 110;
  * player model, custom orbit controls (drag to rotate, wheel to zoom, with damping) and
  * the render loop. Rendering is paused while nothing is moving to save power. */
 export const SkinViewer = forwardRef<SkinViewerHandle, SkinViewerProps>(function SkinViewer(
-  { dataUrl, model, animationEnabled, animationType, className },
+  { dataUrl, model, animationEnabled, animationType, cameraDistance, className },
   ref
 ) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const modelRef = useRef<PlayerModel | null>(null);
+  const initialDistance = cameraDistance ?? DEFAULT_DISTANCE;
+  const distanceRef = useRef(initialDistance);
+  distanceRef.current = initialDistance;
   const stateRef = useRef({
     yaw: 0.6,
     pitch: 0.32,
-    distance: DEFAULT_DISTANCE,
+    distance: initialDistance,
     targetYaw: 0.6,
     targetPitch: 0.32,
-    targetDistance: DEFAULT_DISTANCE,
+    targetDistance: initialDistance,
   });
   const animRef = useRef({ enabled: animationEnabled, type: animationType });
   const loadIdRef = useRef(0);
@@ -44,13 +51,14 @@ export const SkinViewer = forwardRef<SkinViewerHandle, SkinViewerProps>(function
   const dataUrlRef = useRef(dataUrl);
   dataUrlRef.current = dataUrl;
   const [loading, setLoading] = useState(true);
+  const [unavailable, setUnavailable] = useState(false);
 
   useImperativeHandle(ref, () => ({
     resetView() {
       const s = stateRef.current;
       s.targetYaw = 0.6;
       s.targetPitch = 0.32;
-      s.targetDistance = DEFAULT_DISTANCE;
+      s.targetDistance = distanceRef.current;
       modelRef.current?.resetPose();
     },
   }));
@@ -88,7 +96,15 @@ export const SkinViewer = forwardRef<SkinViewerHandle, SkinViewerProps>(function
     if (!canvas) return;
     const container = canvas.parentElement!;
 
-    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+    } catch {
+      // No 3D on this PC. Without this the error would blank the whole launcher.
+      setUnavailable(true);
+      setLoading(false);
+      return;
+    }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 
     const scene = new THREE.Scene();
@@ -131,6 +147,7 @@ export const SkinViewer = forwardRef<SkinViewerHandle, SkinViewerProps>(function
     let lastY = 0;
     let needsRender = true;
     let lastTime = performance.now();
+    let previouslyAnimating = false;
 
     const applyCamera = () => {
       const { yaw, pitch, distance } = cameraState;
@@ -182,7 +199,7 @@ export const SkinViewer = forwardRef<SkinViewerHandle, SkinViewerProps>(function
       if (e.key === "r" || e.key === "R") {
         cameraState.targetYaw = 0.6;
         cameraState.targetPitch = 0.32;
-        cameraState.targetDistance = DEFAULT_DISTANCE;
+        cameraState.targetDistance = distanceRef.current;
         player.resetPose();
         needsRender = true;
       }
@@ -201,14 +218,20 @@ export const SkinViewer = forwardRef<SkinViewerHandle, SkinViewerProps>(function
       const dt = Math.min((now - lastTime) / 1000, 0.1);
       lastTime = now;
 
-      const animating = animRef.current.enabled;
+      const motionDisabled = !motionAllowed();
+      const animating = animRef.current.enabled && !motionDisabled;
+      if (previouslyAnimating && !animating) {
+        player.resetPose();
+        needsRender = true;
+      }
+      previouslyAnimating = animating;
       if (animating) {
         player.update(dt);
         needsRender = true;
       }
 
       const s = cameraState;
-      const damp = 1 - Math.pow(0.001, dt);
+      const damp = motionDisabled ? 1 : 1 - Math.pow(0.001, dt);
       const yawDelta = s.targetYaw - s.yaw;
       const pitchDelta = s.targetPitch - s.pitch;
       const distDelta = s.targetDistance - s.distance;
@@ -248,7 +271,12 @@ export const SkinViewer = forwardRef<SkinViewerHandle, SkinViewerProps>(function
   return (
     <div className="relative h-full w-full overflow-hidden">
       <canvas ref={canvasRef} className={"block h-full w-full cursor-grab touch-none " + (className ?? "")} />
-      {loading && (
+      {unavailable && (
+        <p className="absolute inset-0 flex items-center justify-center p-4 text-center text-xs text-noxara-muted">
+          3D preview is not available on this PC.
+        </p>
+      )}
+      {loading && !unavailable && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           <span className="h-5 w-5 animate-spin rounded-full border-2 border-noxara-border border-t-noxara-text" />
         </div>

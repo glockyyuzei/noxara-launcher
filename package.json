@@ -1,34 +1,37 @@
 {
     "name": "noxara-launcher",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "description": "Noxara Launcher - a minimalist, monochrome Minecraft launcher by Glocky Yuzei.",
     "author": "Glocky Yuzei",
     "license": "MIT",
     "private": true,
     "engines": {
-        "node": ">=18.0.0 <23.0.0"
+        "node": ">=22.12.0"
     },
     "main": "dist/main/main.js",
     "scripts": {
-        "postinstall": "electron-rebuild -f -w better-sqlite3,keytar",
-        "dev": "concurrently -k -n RENDERER,MAIN,PRELOAD -c blue,green,magenta \"npm:dev:renderer\" \"npm:dev:main\" \"npm:dev:preload\"",
+        "native": "node scripts/native-deps.cjs",
+        "dev": "npm run native && concurrently -k -n RENDERER,MAIN,PRELOAD -c blue,green,magenta \"npm:dev:renderer\" \"npm:dev:main\" \"npm:dev:preload\"",
         "dev:renderer": "vite",
         "dev:main": "tsc-watch -p tsconfig.main.json --onSuccess \"electron .\"",
         "dev:preload": "esbuild src/main/preload.ts --bundle --platform=node --target=node18 --format=cjs --external:electron --outfile=dist/main/preload.js --watch",
-        "build:renderer": "vite build",
-        "build:main": "tsc -p tsconfig.main.json && npm run build:preload",
+        "build:assets": "node scripts/build-assets.cjs",
+        "build:renderer": "npm run build:assets && vite build",
+        "build:main": "npm run native && tsc -p tsconfig.main.json && npm run build:preload",
         "build:preload": "esbuild src/main/preload.ts --bundle --platform=node --target=node18 --format=cjs --external:electron --outfile=dist/main/preload.js",
         "build:rust": "cargo build --release --manifest-path native/rust/Cargo.toml",
-        "build": "npm run build:renderer && npm run build:main && npm run build:rust",
+        "build:client": "node client/build.mjs",
+        "build:hash": "node scripts/core-hash.cjs",
+        "build": "npm run build:renderer && npm run build:main && npm run build:rust && npm run build:hash",
         "package:win": "npm run build && electron-builder --win --x64",
         "package:mac": "npm run build && electron-builder --mac --universal",
         "package:linux": "npm run build && electron-builder --linux --x64",
-        "test": "vitest run",
+        "test": "npm run native && node scripts/test.cjs",
         "lint": "eslint .",
         "typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.json --noEmit"
     },
     "dependencies": {
-        "better-sqlite3": "^11.3.0",
+        "better-sqlite3": "^13.2.0",
         "clsx": "^2.1.1",
         "dotenv": "^16.4.5",
         "electron-store": "^8.2.0",
@@ -38,20 +41,19 @@
         "zustand": "^4.5.5"
     },
     "devDependencies": {
-        "@electron/rebuild": "^3.7.0",
-        "@types/better-sqlite3": "^7.6.11",
+        "@types/better-sqlite3": "^9.6.0",
         "@types/node": "^22.5.4",
         "@types/react": "^18.3.5",
         "@types/react-dom": "^18.3.0",
         "@types/three": "^0.185.4",
         "@typescript-eslint/eslint-plugin": "^8.67.0",
         "@typescript-eslint/parser": "^8.67.0",
-        "@vitejs/plugin-react": "^4.3.1",
+        "@vitejs/plugin-react": "^5.2.0",
         "autoprefixer": "^10.4.20",
         "concurrently": "^9.0.1",
-        "electron": "^32.0.1",
-        "electron-builder": "^25.0.5",
-        "esbuild": "^0.23.1",
+        "electron": "^45.8.2",
+        "electron-builder": "^26.18.0",
+        "esbuild": "^0.28.2",
         "eslint": "^9.9.1",
         "eslint-config-prettier": "^10.1.8",
         "eslint-plugin-react-hooks": "^7.1.1",
@@ -59,22 +61,30 @@
         "postcss": "^8.4.45",
         "react": "^18.3.1",
         "react-dom": "^18.3.1",
-        "react-router-dom": "^6.26.1",
+        "react-router-dom": "^7.18.8",
         "tailwindcss": "^3.4.10",
         "tsc-watch": "^6.2.0",
         "typescript": "^5.5.4",
-        "vite": "^5.4.2",
-        "vitest": "^2.0.5"
+        "vite": "^7.3.8",
+        "vitest": "^4.1.12"
     },
     "build": {
         "appId": "dev.noxara.launcher",
         "productName": "Noxara Launcher",
+        "executableName": "noxara-launcher",
+        "artifactName": "Noxara-Launcher-${version}-${os}-${arch}.${ext}",
         "files": [
             "dist/main/**/*",
             "dist/renderer/**/*",
             "dist/shared/**/*",
-            "assets/**/*",
-            "database/**/*"
+            "!dist/**/*.test.js",
+            "assets/icons/noxara*",
+            "assets/icons/icon.ico",
+            "assets/client/*.jar",
+            "database/**/*",
+            "!**/*.map",
+            "!node_modules/better-sqlite3/{deps,src}/**",
+            "!node_modules/better-sqlite3/prebuilds/linuxmusl*"
         ],
         "extraResources": [
             {
@@ -98,9 +108,13 @@
                 "nsis-web",
                 "nsis"
             ],
-            "icon": "assets/icons/icon.ico"
+            "icon": "assets/icons/icon.ico",
+            "signExts": [
+                "!noxara-core.exe"
+            ]
         },
         "nsisWeb": {
+            "artifactName": "Noxara-Launcher-Web-Setup-${version}-${arch}.${ext}",
             "differentialPackage": true,
             "oneClick": false,
             "runAfterFinish": true,
@@ -110,6 +124,7 @@
             "include": "build/installer.nsh"
         },
         "nsis": {
+            "artifactName": "Noxara-Launcher-Setup-${version}-${arch}.${ext}",
             "oneClick": false,
             "runAfterFinish": true,
             "createDesktopShortcut": false,
@@ -119,7 +134,7 @@
         },
         "mac": {
             "target": "dmg",
-            "icon": "assets/icons/icon.icns",
+            "icon": "assets/icons/noxara.icns",
             "category": "public.app-category.games"
         },
         "linux": {
@@ -127,8 +142,18 @@
                 "AppImage",
                 "deb"
             ],
-            "icon": "assets/icons/icon.png",
+            "icon": "assets/icons/noxara-icon.png",
             "category": "Game"
-        }
+        },
+        "npmRebuild": false,
+        "electronFuses": {
+            "runAsNode": false,
+            "enableNodeOptionsEnvironmentVariable": false,
+            "enableNodeCliInspectArguments": false,
+            "enableEmbeddedAsarIntegrityValidation": true,
+            "onlyLoadAppFromAsar": true,
+            "enableCookieEncryption": true
+        },
+        "afterPack": "scripts/check-package.cjs"
     }
 }

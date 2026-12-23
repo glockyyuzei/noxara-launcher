@@ -7,6 +7,8 @@ process, which drives a Rust native core (`noxara-core`) for all Minecraft-speci
 
 Licensed under the MIT License — see [LICENSE](LICENSE).
 
+Current code-quality/security findings and outstanding approvals: [AUDIT_CURRENT.md](AUDIT_CURRENT.md).
+
 ## Overview
 
 Noxara is a full-featured Minecraft launcher built around real, working flows — there are no
@@ -44,11 +46,11 @@ Three processes cooperate:
 
 ### Launch experience
 
-- **Rocket launch animation**: when you hit Launch, the screen blurs and a monochrome
-  rocket ignites, rumbles on the pad, and lifts off the moment Minecraft actually starts —
-  it's driven by the real instance lifecycle, never a fake timer, and respects
-  reduced-motion settings
+- **Industrial monochrome interface**: square panels, flat bordered controls,
+  segmented progress bars, and a prominent Play button. Route/modal transitions respect
+  reduced-motion preferences. All design tokens live in `src/renderer/styles/theme.css`.
 - Launch in singleplayer or straight onto a server from the server list
+- Noxara Client for Minecraft 26.3: pick it next to the Launch button. See `client/README.md`
 
 ### Content
 
@@ -61,6 +63,10 @@ Three processes cooperate:
 
 ### Accounts
 
+- **Noxara account**: connect the account from the Noxara website with a code. Astrals and cosmetics
+  are the same in both, and opening the launcher collects the Astrals of the day
+- While developing, the launcher uses the website at `http://localhost:3000`. Set `NOXARA_SITE_URL`
+  in `.env` to use another address. The installed app always uses the real website
 - **Microsoft**: full OAuth 2.0 **device-code** flow → Xbox Live → XSTS → Minecraft
   Services, with refresh-token rotation persisted in the OS credential store. No
   password ever touches the app
@@ -133,7 +139,10 @@ When Discord is running, Noxara can show what you're doing on your profile:
 - **Joined a server from the server list** → "Playing Minecraft · Playing on
   <server address>"
 
-Toggle it any time in **Settings → Discord** (on by default). It's best-effort and silent —
+Configure it in **Settings → Privacy** (domain-only by default). Raw IP addresses,
+localhost and malformed addresses always become “Playing multiplayer.” Choose **Hide
+completely** to omit domains too, or **Disable Discord presence** to disconnect. No join
+secrets, party data, buttons or arbitrary metadata are sent. It's best-effort and silent —
 if Discord isn't running or the connection drops, Noxara just keeps going. When several
 instances run at once, the most recently started one is shown.
 
@@ -145,29 +154,21 @@ uploaded for the application under **Rich Presence → Art Assets**.
 
 ## Requirements
 
-- **Node.js 18–22** (Node 24 is too new — `better-sqlite3` has no prebuilt binary for it yet
-  and will try to compile from source, which is more likely to fail). Use
-  [nvm-windows](https://github.com/coreybutler/nvm-windows) or [nvm](https://github.com/nvm-sh/nvm)
-  to install Node 20 LTS if you're on something newer.
-- Rust 1.75+ (`rustup`) for `noxara-core`
-- **Windows**: Visual Studio 2022 Build Tools with the **"Desktop development with C++"**
-  workload — specifically the **MSVC v143 - VS 2022 C++ x64/x86 build tools** component.
-  If `npm install` fails with an MSBuild error mentioning `ClangCL` or
-  `The build tools for ClangCL ... cannot be found`, it means only the Clang toolset is
-  installed and not the standard MSVC one. Fix: open **Visual Studio Installer** → Modify →
-  check **Desktop development with C++** (this pulls in MSVC v143) → Modify/Install. Then
-  re-run `npm install`.
+- **Node.js 22.12 or newer**
+- Rust 1.89 or newer (`rustup update`) for `noxara-core`
+- **Windows**: Visual Studio 2022 Build Tools with **"Desktop development with C++"**. Rust needs
+  its linker. `npm install` itself no longer compiles anything.
 - **Linux**: `libgtk-3-dev`, `libnss3-dev`, `build-essential`
 - **macOS**: Xcode Command Line Tools (`xcode-select --install`)
 
-> Microsoft sign-in requires Noxara Labs to have a registered Azure AD "public client"
-> application set via `NOXARA_MSA_CLIENT_ID` — without it, Microsoft sign-in is disabled
+> Microsoft sign-in requires a registered Azure AD "public client"
+> application set via `NOXARA_MSA_CLIENT_ID` or the existing public-client constant — without it, Microsoft sign-in is disabled
 > with a clear message (offline profiles still work). There is no way to fake this
 > credential.
 
-Native modules (`better-sqlite3`, `keytar`) compile against your system Node during
-`npm install`, then get rebuilt for Electron's bundled Node ABI automatically via the
-`postinstall` script (`electron-rebuild`) — don't skip `npm install`'s postinstall step.
+Packages may not run their own install scripts (see `.npmrc`). `better-sqlite3` ships with its
+binary, and `scripts/native-deps.cjs` downloads `keytar`'s and checks its hash before dev, build
+and test.
 
 ## Setup
 
@@ -188,9 +189,9 @@ Environment variables:
 
 | Variable                  | Purpose                                             |
 | ------------------------- | --------------------------------------------------- |
-| `NOXARA_MSA_CLIENT_ID`    | Azure AD application ID enabling Microsoft sign-in  |
-| `NOXARA_DISCORD_APP_ID`   | Discord application ID enabling Rich Presence       |
-| `NOXARA_LOG=debug`        | Optional; writes debug lines to the main log        |
+| `NOXARA_MSA_CLIENT_ID`     | Azure AD application ID enabling Microsoft sign-in  |
+| `NOXARA_DISCORD_APP_ID`    | Discord application ID enabling Rich Presence       |
+| `NOXARA_LOG=debug`         | Optional; writes debug lines to the main log        |
 
 `.env` is gitignored — never commit real credentials.
 
@@ -213,13 +214,29 @@ npm run build            # renderer + main + rust, in that order
 npm run package:win      # or package:mac / package:linux
 ```
 
-Packaged binaries land in `release/`.
+Installers land in `dist/`. `scripts/check-package.cjs` stops the build when something private
+(like `.env`) got packed or when the core doesn't match its hash.
+
+`noxara-core.exe` is checked by its hash when the launcher starts. If you ever sign it, sign it
+before `npm run build:hash`, because signing changes the file.
+
+## Security
+
+- Downloads only come from the servers in `src/main/security/hosts.ts` and
+  `native/rust/src/net.rs`. A new mod source has to be added there first.
+- Mods and packs need a matching checksum before they are kept.
+- Paths, ids and versions from the window are checked in `src/main/security/input.ts`.
+- Refused things are written to `logs/security.log` and shown in Settings > Security. Nothing is
+  sent anywhere.
+- "Count me as online" sends a random number to the Noxara website once a minute. It changes with every
+  start and says nothing about the player. The switch is in Settings, under Privacy.
+- The `.env` values only work in development, not in the installed app.
 
 ## Tests
 
 ```bash
 npm run typecheck        # TypeScript strict, both processes
-npm test                 # vitest unit tests
+npm test                 # Vitest under Electron's Node ABI (includes real SQLite migration tests)
 cargo test --manifest-path native/rust/Cargo.toml
 ```
 
@@ -230,8 +247,7 @@ src/main/                 Electron main process (privileged): IPC handlers, serv
                           filesystem, Discord Rich Presence (services/discord-rpc.ts,
                           services/presence.ts)
 src/renderer/             React UI (sandboxed, no Node access — talks only through window.noxara)
-                          — includes the rocket launch overlay (components/LaunchOverlay.tsx,
-                          lib/launchRocket.ts)
+                          — includes the shared theme and global activity overlay
 src/shared/               Types shared between main and renderer (the IPC contract)
 native/rust/              noxara-core: Mojang metadata, Java detection + runtime install,
                           downloads, launch, spoken over line-delimited JSON-RPC on stdio
@@ -249,7 +265,7 @@ database/migrations/      Versioned SQL migrations, applied automatically on sta
                                                          │ JSON-RPC over stdio
                                                          ▼
                                               ┌────────────────────┐
-                                              │  noxara-core (Rust)│
+                                              │ noxara-core (Rust) │
                                               │  downloads/launch  │
                                               └────────────────────┘
 ```
@@ -257,10 +273,27 @@ database/migrations/      Versioned SQL migrations, applied automatically on sta
 - The renderer is sandboxed (`contextIsolation: true`, `nodeIntegration: false`) and can
   only reach main-process functionality through the narrow API in `src/main/preload.ts`.
 - The **single source of truth** for a running game is the real lifecycle: the renderer's
-  launch store and the rocket overlay are both driven by core events
-  (`game.started`, `game.output`, `game.exit`), never by fake timers — a timer only runs the
-  rocket's *presentation* (ignition, lift-off, fade), so the animation can never claim a
-  game is running when it isn't.
+  launch store and activity overlay are driven by core events
+  (`game.started`, `game.output`, `game.exit`).
+
+## Upgrading from the previous brand
+
+Close the old launcher before starting Noxara. On first startup Noxara moves the legacy
+profile back into the OS application-data directory's `Noxara Launcher` folder and renames
+the database to `noxara.db`. It migrates the managed Java and metadata-cache directories,
+updates absolute database paths, and transfers Microsoft credentials through the OS
+credential store. Custom game directories and user-assigned instance names are preserved.
+
+An immutable `.noxara-return-migration.json` journal in the application-data directory
+allows interrupted moves to resume. A `.complete` companion marks successful completion.
+The database snapshot `noxara.pre-return.db` is retained in the new profile for recovery.
+Conflicting profiles are never merged or overwritten automatically. Atomic moves are
+verified before completion; the old profile folder is retained. Existing Noxara
+credentials take priority, and conflicting legacy credentials are preserved.
+
+The private `window.noxara` IPC bridge and `noxara-*` CSS namespace remain compatibility
+identifiers. `NOXARA_*` environment overrides take precedence over the previous build's
+compatibility aliases. The existing GitHub release repository remains the publishing target.
 
 ## Security notes
 

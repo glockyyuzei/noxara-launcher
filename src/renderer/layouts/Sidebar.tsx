@@ -7,17 +7,17 @@ import {
   Puzzle,
   Image,
   Sparkles,
-  Server,
   Users,
   Shirt,
   Coffee,
   Download,
   HardDrive,
   Settings,
+  ShieldCheck,
   ChevronsLeft,
   ChevronsRight,
 } from "lucide-react";
-import { AccountSelector } from "../components/AccountSelector";
+import { useNoxaraStore } from "../stores/useNoxaraStore";
 import { Tooltip } from "../components/Tooltip";
 
 const NAV_ITEMS = [
@@ -27,7 +27,6 @@ const NAV_ITEMS = [
   { to: "/mods", label: "Mods", icon: Puzzle, end: false, section: "Content" },
   { to: "/resourcepacks", label: "Resource Packs", icon: Image, end: false, section: "Content" },
   { to: "/shaders", label: "Shaders", icon: Sparkles, end: false, section: "Content" },
-  { to: "/servers", label: "Servers", icon: Server, end: false, section: "Multiplayer" },
   { to: "/accounts", label: "Accounts", icon: Users, end: false, section: "Account" },
   { to: "/skins", label: "Skins", icon: Shirt, end: false, section: "Account" },
   { to: "/java", label: "Java", icon: Coffee, end: false, section: "System" },
@@ -35,25 +34,28 @@ const NAV_ITEMS = [
   { to: "/storage", label: "Storage", icon: HardDrive, end: false, section: "System" },
   { to: "/settings", label: "Settings", icon: Settings, end: false, section: "System" },
 ] as const;
+/** Only for people in the Noxara team. The website checks it again for everything. */
+const ADMIN = { to: "/admin", label: "Admin", icon: ShieldCheck, end: false, section: "Noxara team" } as const;
 
-const SECTION_ORDER = ["Main", "Content", "Multiplayer", "Account", "System"] as const;
+const SECTION_ORDER = ["Main", "Noxara team", "Content", "Account", "System"] as const;
 
 export function Sidebar() {
   const [collapsed, setCollapsed] = useState(false);
+  const admin = useNoxaraStore((s) => !!s.account?.admin);
 
   return (
     <aside
-      className={`${
-        collapsed ? "w-16" : "w-56"
-      } shrink-0 flex flex-col bg-noxara-void border-r border-noxara-border transition-[width] duration-200 ease-out`}
+      data-collapsed={collapsed}
+      className="yz-sidebar shrink-0 flex flex-col bg-noxara-void/60 border-r border-noxara-border"
     >
-      <nav className="flex-1 py-3 px-2.5 space-y-3.5 overflow-y-auto overflow-x-hidden">
+      <nav aria-label="Main navigation" className="flex-1 py-5 px-2.5 space-y-5 overflow-y-auto overflow-x-hidden">
         {SECTION_ORDER.map((section) => {
-          const items = NAV_ITEMS.filter((i) => i.section === section);
+          const items = [...NAV_ITEMS, ...(admin ? [ADMIN] : [])].filter((i) => i.section === section);
+          if (!items.length) return null;
           return (
             <div key={section}>
               {!collapsed && (
-                <p className="px-2.5 mb-1 text-[10px] font-semibold uppercase tracking-wider text-noxara-muted/70">
+                <p className="px-3 mb-1.5 yz-label">
                   {section}
                 </p>
               )}
@@ -63,16 +65,11 @@ export function Sidebar() {
                     <NavLink
                       key={to}
                       to={to}
+                      aria-label={label}
                       end={end}
-                      className={({ isActive }) =>
-                        `group flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors duration-150 yz-focus-ring ${
-                          isActive
-                            ? "bg-noxara-elevated text-noxara-white shadow-card"
-                            : "text-noxara-subtle hover:text-noxara-text hover:bg-noxara-surface/60"
-                        }`
-                      }
+                      className="yz-nav-item group flex items-center gap-3 px-2.5 py-2 text-sm text-noxara-subtle yz-focus-ring"
                     >
-                      <Icon size={16} className="shrink-0" strokeWidth={1.75} />
+                      <Icon size={17} className="shrink-0" strokeWidth={1.7} />
                       {!collapsed && <span className="truncate">{label}</span>}
                     </NavLink>
                   );
@@ -90,16 +87,15 @@ export function Sidebar() {
         })}
       </nav>
 
-      <div className="border-t border-noxara-border p-2">
-        <AccountSelector collapsed={collapsed} />
-
+      <div className="yz-account-footer border-t border-noxara-border">
         <Tooltip label={collapsed ? "Expand sidebar" : "Collapse sidebar"} side="right">
           <button
             onClick={() => setCollapsed((c) => !c)}
             aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            className="mt-1 w-full flex items-center justify-center gap-2 rounded px-2 py-1.5 text-noxara-muted hover:text-noxara-text hover:bg-noxara-surface transition-colors duration-150 yz-focus-ring"
+            className="w-full yz-btn-secondary !px-2 !py-1.5 yz-focus-ring"
           >
             {collapsed ? <ChevronsRight size={16} /> : <ChevronsLeft size={16} />}
+            {!collapsed && <span className="text-xs">Collapse</span>}
           </button>
         </Tooltip>
       </div>

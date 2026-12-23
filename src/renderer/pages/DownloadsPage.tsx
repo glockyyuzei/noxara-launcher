@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import {
   AlertTriangle,
   Archive,
@@ -9,6 +11,9 @@ import {
   Image,
   Package,
   RotateCcw,
+  Settings2,
+  ShieldCheck,
+  Trash2,
   Wrench,
   X,
   XCircle,
@@ -18,8 +23,9 @@ import { selectActive } from "../components/ActivityIndicator";
 import { formatBytes, formatSpeed, formatEta } from "../utils/format";
 import { EmptyState } from "../components/EmptyState";
 import { PageHeader } from "../components/PageHeader";
+import { Facts, PageColumns, SectionTitle, SidePanel, StatRow } from "../components/PageParts";
 import { toast } from "../stores/useToastStore";
-import type { ActivityRecord, ActivityType } from "@shared/types/ipc";
+import type { ActivityRecord, ActivityType, LauncherSettings } from "@shared/types/ipc";
 
 const TYPE_ICONS: Record<ActivityType, typeof Package> = {
   minecraft: Download,
@@ -32,7 +38,8 @@ const TYPE_ICONS: Record<ActivityType, typeof Package> = {
   backup: FolderOpen,
 };
 
-function percentOf(a: ActivityRecord): number {
+/** Null when the backend has not reported enough information to know the total. */
+function percentOf(a: ActivityRecord): number | null {
   const { progress } = a;
   const pct = progress.progress;
   if (pct !== undefined && pct >= 0) {
@@ -43,18 +50,25 @@ function percentOf(a: ActivityRecord): number {
   if (total > 0) {
     return Math.round((current / total) * 100);
   }
-  return 90;
+  return null;
 }
 
-function ProgressBar({ percent, tone = "default" }: { percent: number; tone?: "default" | "error" }) {
-  const clamped = Math.max(0, Math.min(100, percent));
+function ProgressBar({ percent, tone = "default" }: { percent: number | null; tone?: "default" | "error" }) {
+  const clamped = percent === null ? null : Math.max(0, Math.min(100, percent));
   return (
-    <div className="h-1.5 rounded-full bg-noxara-elevated overflow-hidden">
+    <div
+      className="yz-progress"
+      role="progressbar"
+      aria-label="Download progress"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={clamped ?? undefined}
+    >
       <div
-        className={`h-full rounded-full transition-[width] duration-300 ease-out ${
-          tone === "error" ? "bg-noxara-error" : "bg-noxara-white"
+        className={`h-full ${
+          clamped === null ? "w-full yz-progress-indeterminate" : tone === "error" ? "bg-noxara-error" : "bg-noxara-white"
         }`}
-        style={{ width: `${clamped}%` }}
+        style={clamped === null ? undefined : { width: `${clamped}%` }}
       />
     </div>
   );
@@ -82,10 +96,11 @@ function ActiveRow({ a, onCancel }: { a: ActivityRecord; onCancel: (id: string) 
   const Icon = a.type === "loader" ? Hammer : TYPE_ICONS[a.type];
   const speed = formatSpeed(a.progress.speedBytesPerSec);
   const eta = formatEta(a.progress.etaSeconds);
-  const meta = metaLine(a);
+  const percent = percentOf(a);
+  const meta = [metaLine(a), percent !== null ? `${percent}%` : ""].filter(Boolean).join(" · ");
 
   return (
-    <div className="yz-card px-4 py-3">
+    <div className="yz-card yz-tile px-4 py-3">
       <div className="flex items-center justify-between gap-3 mb-1.5">
         <div className="flex items-center gap-2 text-sm text-noxara-text min-w-0">
           <Icon size={14} className={`${a.type === "loader" ? "text-noxara-subtle animate-pulse" : "text-noxara-subtle animate-spin"} shrink-0`} />
@@ -95,7 +110,7 @@ function ActiveRow({ a, onCancel }: { a: ActivityRecord; onCancel: (id: string) 
           {meta || (a.description ?? "Working…")}
         </span>
       </div>
-      <ProgressBar percent={percentOf(a)} tone={a.status === "failed" ? "error" : "default"} />
+      <ProgressBar percent={percent} tone={a.status === "failed" ? "error" : "default"} />
       <div className="flex items-center justify-between mt-1.5 text-[11px] text-noxara-muted">
         <span className="truncate">{a.description ?? progressLabel(a)}</span>
         <div className="flex items-center gap-3 shrink-0">
@@ -121,14 +136,13 @@ function ActiveRow({ a, onCancel }: { a: ActivityRecord; onCancel: (id: string) 
 
 function progressLabel(a: ActivityRecord): string {
   const percent = percentOf(a);
-  if (a.progress.progress !== undefined || (a.progress.totalBytes ?? 0) > 0) return `${percent}%`;
-  return "In progress…";
+  return percent === null ? "In progress…" : `${percent}%`;
 }
 
 function FinishedRow({ a, onRetry }: { a: ActivityRecord; onRetry: (id: string) => void }) {
   return (
     <div
-      className={`yz-card px-4 py-3 flex items-center justify-between gap-3 ${
+      className={`yz-card yz-tile px-4 py-3 flex items-center justify-between gap-3 ${
         a.status === "failed" ? "border-noxara-error/30" : ""
       }`}
     >
@@ -170,7 +184,11 @@ export default function DownloadsPage() {
 
   const active = selectActive(activities);
   const recent = selectRecent(activities);
-  const isEmpty = activities.length === 0;
+  const [settings, setSettings] = useState<LauncherSettings | null>(null);
+
+  useEffect(() => {
+    window.noxara.getSettings().then(setSettings).catch(() => setSettings(null));
+  }, []);
 
   async function handleCancel(id: string) {
     try {
@@ -189,46 +207,87 @@ export default function DownloadsPage() {
     }
   }
 
+  const failed = recent.filter((a) => a.status === "failed").length;
+  const speed = active.reduce((sum, a) => sum + (a.progress.speedBytesPerSec ?? 0), 0);
+
   return (
-    <div className="p-4 md:p-6 max-w-3xl mx-auto">
+    <div className="yz-page">
       <PageHeader
         title="Downloads"
         subtitle="Mods, content, Minecraft files, loader installs, and repairs."
         actions={
           recent.length > 0 && (
-            <button onClick={clearCompleted} className="yz-btn-ghost text-xs">
-              Clear finished
+            <button onClick={clearCompleted} className="yz-btn-secondary">
+              <Trash2 size={14} /> Clear finished
             </button>
           )
         }
       />
 
-      {isEmpty ? (
-        <EmptyState
-          icon={Download}
-          title="No activity"
-          description="Mod, modpack, resource pack, shader, Minecraft file downloads, and repairs will show up here."
-        />
-      ) : (
-        <div className="space-y-2">
-          {active.map((a) => (
-            <ActiveRow key={a.id} a={a} onCancel={handleCancel} />
-          ))}
+      <StatRow stats={[
+        { label: "Active", value: active.length },
+        { label: "Speed", value: formatSpeed(speed) || "0 B/s" },
+        { label: "Finished", value: recent.filter((a) => a.status === "completed").length, hint: "Since the launcher opened" },
+        { label: "Failed", value: failed, hint: failed ? "Retry them below" : "No problems" },
+      ]} />
 
-          {recent.map((a) => (
-            <FinishedRow key={a.id} a={a} onRetry={handleRetry} />
-          ))}
-        </div>
-      )}
+      <PageColumns label="Download settings" aside={<>
+        <SidePanel
+          title="Download settings"
+          icon={Settings2}
+          action={<Link to="/settings" className="text-xs text-noxara-muted hover:text-noxara-text yz-focus-ring">Change</Link>}
+        >
+          <Facts rows={[
+            ["At the same time", settings ? `${settings.maxConcurrentDownloads} files` : "…"],
+            ["Tries per file", settings ? String(settings.downloadRetryCount) : "…"],
+            ["Give up after", settings ? `${settings.downloadTimeoutSec} sec` : "…"],
+          ]} />
+        </SidePanel>
+        <SidePanel title="Where files go" icon={FolderOpen}>
+          <p className="mb-3 text-xs text-noxara-muted">
+            Mods, packs and shaders go into the instance you pick. Minecraft files and Java are shared, so they download only once.
+          </p>
+          <button
+            onClick={() => window.noxara.openDataDirectory().catch((e) => toast.error("Couldn't open the folder", e instanceof Error ? e.message : undefined))}
+            className="yz-btn-secondary w-full"
+          >
+            <FolderOpen size={14} /> Open data folder
+          </button>
+        </SidePanel>
+        <SidePanel title="Checked before use" icon={ShieldCheck}>
+          <p className="text-xs text-noxara-muted">
+            Files only come from known servers, and a mod or pack that doesn't match its checksum is thrown away.
+          </p>
+        </SidePanel>
+      </>}>
+        <section>
+          <SectionTitle title="In progress" />
+          {active.length > 0 ? (
+            <div className="space-y-2">{active.map((a) => <ActiveRow key={a.id} a={a} onCancel={handleCancel} />)}</div>
+          ) : (
+            <EmptyState
+              icon={Download}
+              title="Nothing is downloading"
+              description="Install something and its progress shows up here."
+              action={
+                <div className="flex flex-wrap justify-center gap-2">
+                  <Link to="/mods" className="yz-btn-secondary">Browse mods</Link>
+                  <Link to="/modpacks" className="yz-btn-secondary">Browse modpacks</Link>
+                </div>
+              }
+            />
+          )}
+        </section>
 
-      {active.length > 0 && (
-        <div className="mt-4 flex items-center justify-between text-xs text-noxara-muted">
-          <span className="inline-flex items-center gap-1.5">
-            <FolderOpen size={13} /> {active.length} active operation{active.length > 1 ? "s" : ""}
-          </span>
-          <span>Shows real launcher progress.</span>
-        </div>
-      )}
+        <section>
+          <SectionTitle title="Finished" note="Cleared when you close the launcher." />
+          {recent.length > 0 ? (
+            <div className="space-y-2">{recent.map((a) => <FinishedRow key={a.id} a={a} onRetry={handleRetry} />)}</div>
+          ) : (
+            <div className="yz-card yz-empty p-6 text-center text-sm text-noxara-muted">Finished and failed downloads are listed here.</div>
+          )}
+        </section>
+      </PageColumns>
     </div>
   );
 }

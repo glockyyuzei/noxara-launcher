@@ -1,19 +1,33 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ChevronUp, Plus, Settings, Check } from "lucide-react";
+import { ChevronDown, ChevronUp, Plus, Settings, Check } from "lucide-react";
 import { useAccountStore } from "../stores/useAccountStore";
+import { useNoxaraStore } from "../stores/useNoxaraStore";
+import type { AccountRecord } from "@shared/types/ipc";
 import { AccountAvatar } from "./AccountAvatar";
 import { toast } from "../stores/useToastStore";
+import { usePresence } from "../lib/usePresence";
 
-function kindLabel(kind: "microsoft" | "offline") {
-  return kind === "microsoft" ? "Microsoft Account" : "Offline Account";
+function kindLabel(account: AccountRecord, noxara: string | undefined) {
+  return account.kind === "microsoft" ? "Microsoft Account" : account.username === noxara ? "Noxara Account" : "Offline Account";
 }
 
-export function AccountSelector({ collapsed }: { collapsed: boolean }) {
+export function AccountSelector({
+  collapsed,
+  variant = "sidebar",
+}: {
+  collapsed: boolean;
+  /** `titlebar` renders a compact, borderless chip with a downward menu. */
+  variant?: "sidebar" | "titlebar";
+}) {
   const { accounts, loading, hasLoaded, refresh, switchAccount } = useAccountStore();
+  const noxara = useNoxaraStore((s) => s.account?.name);
   const [open, setOpen] = useState(false);
+  const presence = usePresence(open);
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const navigate = useNavigate();
+  const compact = variant === "titlebar";
 
   useEffect(() => {
     if (!hasLoaded) refresh();
@@ -24,7 +38,10 @@ export function AccountSelector({ collapsed }: { collapsed: boolean }) {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
     }
     function onEscape(e: KeyboardEvent) {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape" && rootRef.current?.contains(document.activeElement)) {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
     }
     document.addEventListener("mousedown", onClickOutside);
     document.addEventListener("keydown", onEscape);
@@ -35,6 +52,7 @@ export function AccountSelector({ collapsed }: { collapsed: boolean }) {
   }, []);
 
   const active = accounts.find((a) => a.isActive) ?? null;
+  const Chevron = compact ? ChevronDown : ChevronUp;
 
   async function handleSwitch(id: string, username: string) {
     if (id === active?.id) {
@@ -52,10 +70,24 @@ export function AccountSelector({ collapsed }: { collapsed: boolean }) {
 
   return (
     <div ref={rootRef} className="relative">
-      {open && (
+      {presence.mounted && (
         <div
           role="menu"
-          className="absolute bottom-full left-0 mb-2 w-64 yz-card p-1.5 shadow-xl shadow-black/50 animate-dropdown-in z-50 origin-bottom-left"
+          data-exiting={!presence.visible}
+          aria-hidden={!presence.visible}
+          onKeyDown={(event) => {
+            const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button"));
+            const index = items.indexOf(document.activeElement as HTMLButtonElement);
+            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              event.preventDefault();
+              items[(index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+            }
+          }}
+          className={`absolute w-72 yz-card p-3 animate-dropdown-in z-50 ${
+            compact
+              ? "top-full right-0 mt-2 origin-top-right"
+              : "bottom-full left-0 mb-3 origin-bottom-left"
+          }`}
         >
           <div className="px-2.5 py-1.5 yz-label">Accounts</div>
 
@@ -81,9 +113,9 @@ export function AccountSelector({ collapsed }: { collapsed: boolean }) {
                   <AccountAvatar account={a} size={28} />
                   <div className="min-w-0 flex-1">
                     <div className="text-sm truncate text-noxara-text">{a.username}</div>
-                    <div className="text-xs text-noxara-muted truncate">{kindLabel(a.kind)}</div>
+                    <div className="text-xs text-noxara-muted truncate">{kindLabel(a, noxara)}</div>
                   </div>
-                  {a.isActive && <Check size={15} className="text-noxara-success shrink-0" />}
+                  {a.isActive && <Check size={15} className="text-noxara-mint shrink-0" />}
                 </button>
               ))}
             </div>
@@ -113,30 +145,45 @@ export function AccountSelector({ collapsed }: { collapsed: boolean }) {
       )}
 
       <button
+        ref={triggerRef}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown") {
+            event.preventDefault();
+            setOpen(true);
+            requestAnimationFrame(() => rootRef.current?.querySelector<HTMLButtonElement>('[role="menu"] button')?.focus());
+          }
+        }}
         onClick={() => setOpen((o) => !o)}
         aria-haspopup="menu"
         aria-expanded={open}
-        className="w-full flex items-center gap-2.5 rounded px-2 py-2 hover:bg-noxara-surface transition-colors duration-150 yz-focus-ring"
+        aria-label={active ? `Switch account, currently ${active.username}` : "Choose an account"}
+        className={`flex items-center gap-2.5 yz-focus-ring ${
+          compact
+            ? "px-2 py-1.5 rounded-full border-transparent bg-transparent hover:bg-noxara-elevated"
+            : "w-full px-2 py-2 bg-noxara-surface border border-noxara-border-strong"
+        }`}
       >
         {!hasLoaded ? (
           <>
-            <div className="yz-skeleton w-8 h-8 rounded shrink-0" />
+            <div className="yz-skeleton w-8 h-8 rounded-full shrink-0" />
             {!collapsed && <div className="yz-skeleton h-8 flex-1 rounded" />}
           </>
         ) : (
           <>
-            <AccountAvatar account={active} size={32} />
+            <AccountAvatar account={active} size={compact ? 30 : 32} className={compact ? "!rounded-full" : ""} />
             {!collapsed && (
               <>
                 <div className="min-w-0 flex-1 text-left">
                   <div className="text-sm truncate text-noxara-text">
                     {active ? active.username : "No account"}
                   </div>
-                  <div className="text-xs text-noxara-muted truncate">
-                    {active ? kindLabel(active.kind) : "Add an account"}
-                  </div>
+                  {!compact && (
+                    <div className="text-xs text-noxara-muted truncate">
+                      {active ? kindLabel(active, noxara) : "Add an account"}
+                    </div>
+                  )}
                 </div>
-                <ChevronUp
+                <Chevron
                   size={15}
                   className={`text-noxara-muted shrink-0 transition-transform duration-150 ${open ? "rotate-180" : ""}`}
                 />

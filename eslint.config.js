@@ -16,6 +16,10 @@ module.exports = [
   },
   ...tseslint.configs["flat/recommended"],
   {
+    files: ["scripts/**/*.cjs"],
+    rules: { "@typescript-eslint/no-require-imports": "off" },
+  },
+  {
     files: ["src/**/*.{ts,tsx}"],
     languageOptions: {
       parser: tsParser,

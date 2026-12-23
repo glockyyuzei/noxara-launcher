@@ -115,6 +115,8 @@ export function startActivity(
 
   const existing = registry.get(id);
   if (existing) {
+    const recentIndex = recentIds.indexOf(id);
+    if (recentIndex !== -1) recentIds.splice(recentIndex, 1);
     // Re-registering the same id (e.g. a retry) resets it to active.
     const wasActive = activeIds.includes(id);
     const patch = {
@@ -202,6 +204,7 @@ export function cancelActivity(id: string): void {
 function finishActivity(id: string, status: "completed" | "failed" | "cancelled", patch?: Partial<ActivityRecord>): void {
   const activity = registry.get(id);
   if (!activity) return;
+  if (TERMINAL_STATUSES.has(activity.status)) return;
   Object.assign(activity, patch ?? {}, { status }, { updatedAt: Date.now() });
   // Move from active to recent (once — guard against double terminal transitions).
   if (activeIds.includes(id)) {
@@ -219,17 +222,8 @@ function finishActivity(id: string, status: "completed" | "failed" | "cancelled"
 export async function retryActivity(id: string): Promise<void> {
   if (hasDownload(id)) {
     await retryDownload(id);
-    const activity = registry.get(id);
-    if (activity) {
-      // The retried op re-runs under the same id and flips back to active.
-      const recentIdx = recentIds.indexOf(id);
-      if (recentIdx !== -1) recentIds.splice(recentIdx, 1);
-      if (!activeIds.includes(id)) activeIds.push(id);
-      activity.status = "queued";
-      activity.error = undefined;
-      activity.createdAt = Date.now();
-      emitUpdated(snapshot(activity), false);
-    }
+    // The operation already re-registered and completed/failed under this ID.
+    // Re-queuing here would resurrect its finished record after awaiting it.
     return;
   }
   const activity = registry.get(id);

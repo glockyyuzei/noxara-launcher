@@ -54,8 +54,11 @@ export const useAccountStore = create<AccountState>((set, get) => ({
     set((state) => ({
       accounts: state.accounts.map((a) => ({ ...a, isActive: a.id === id })),
     }));
-    await window.noxara.setActiveAccount(id);
-    await get().refresh();
+    try {
+      await window.noxara.setActiveAccount(id);
+    } finally {
+      await get().refresh(); // also puts the old one back when switching failed
+    }
   },
 
   createOffline: async (username: string) => {

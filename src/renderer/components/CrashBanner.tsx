@@ -1,6 +1,7 @@
 import { Copy, AlertTriangle, RotateCcw, TerminalSquare, Wrench, X } from "lucide-react";
 import type { CrashInfo } from "@shared/types/ipc";
 import type { ConsoleLine } from "../stores/useLaunchStore";
+import { redactLogText } from "@shared/privacy";
 
 /**
  * Shown when an instance crashed. The diagnosis (analyzeCrash) drives the copy,
@@ -27,7 +28,7 @@ export function CrashBanner({
       .map((l) => l.line)
       .join("\n");
     navigator.clipboard.writeText(
-      `Noxara — ${info.patternId}${info.exitCode !== null ? ` (exit code ${info.exitCode})` : ""}\n\n${info.reason}\n${info.hint}${info.detail ? `\n\n${info.detail}` : ""}\n\n--- console (tail) ---\n${text}`
+      redactLogText(`Noxara — ${info.patternId}${info.exitCode !== null ? ` (exit code ${info.exitCode})` : ""}\n\n${info.reason}\n${info.hint}${info.detail ? `\n\n${info.detail}` : ""}\n\n--- console (tail) ---\n${text}`)
     );
   };
 

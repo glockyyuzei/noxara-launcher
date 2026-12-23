@@ -10,19 +10,20 @@
  *     hosts — Akamai-protected Mojang endpoints, Modrinth's CDN — behave differently
  *     or reject requests without one).
  *
- * `AbortSignal.any`/`timeout` are available on Node 20+ (Electron 32 ships Node 20).
+ * It also only talks to the servers in security/hosts.ts.
  */
+import { checkUrl } from "../security/hosts";
 
 /**
  * Single User-Agent for every outbound request. The contact URL is deliberate: hosts
  * that rate-limit or block launcher traffic can reach out instead of banning. Never
  * includes tokens or any account data.
  */
-export const NOXARA_USER_AGENT = "NoxaraLauncher/0.1 (+https://noxara.dev)";
+export const NOXARA_USER_AGENT = "NoxaraLauncher/1.1.0 (+https://github.com/glockyyuzei/noxara-launcher)";
 
 /** Default ceiling for one HTTP attempt before we abort it. Downloads can be slower
  * than API calls, so the per-caller default varies; callers pass what fits. */
-export const DEFAULT_TIMEOUT_MS = 30_000;
+const DEFAULT_TIMEOUT_MS = 30_000;
 
 /** Statuses treated as temporary. 429 is retried honoring Retry-After; 5xx and 408
  * are always retried. Everything else (4xx) is considered permanent and returned
@@ -52,11 +53,49 @@ export async function fetchWithTimeout(
   url: string | URL,
   init: RequestInit = {},
   timeoutMs: number = DEFAULT_TIMEOUT_MS,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  allowed: { hosts?: readonly string[]; redirectHosts?: readonly string[] } = {}
 ): Promise<Response> {
-  const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  const combined = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-  return fetch(url, { ...init, headers: withDefaultUserAgent(init.headers), signal: combined });
+  // 0 means the caller watches the time itself (big downloads).
+  const signals: AbortSignal[] = timeoutMs > 0 ? [AbortSignal.timeout(timeoutMs)] : [];
+  if (init.signal) signals.push(init.signal);
+  if (signal) signals.push(signal);
+  const combined = AbortSignal.any(signals);
+
+  // Redirects are followed by hand, because each new address needs the same check.
+  let target = checkUrl(url, allowed.hosts);
+  let headers = withDefaultUserAgent(init.headers);
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const res = await fetch(target, { ...init, headers, signal: combined, redirect: "manual" });
+    const location = res.headers.get("location");
+    if (![301, 302, 303, 307, 308].includes(res.status) || !location) return res;
+    await res.body?.cancel().catch(() => undefined);
+    // Sign-in requests carry tokens and never need to be sent somewhere else.
+    if (init.method && init.method !== "GET") throw new Error("The server tried to redirect a private request.");
+    const next = checkUrl(new URL(location, target), allowed.redirectHosts ?? allowed.hosts);
+    if (next.origin !== target.origin) {
+      const kept = new Headers(headers);
+      kept.delete("authorization");
+      headers = kept;
+    }
+    target = next;
+  }
+  throw new Error("Too many redirects.");
+}
+
+const MAX_REDIRECTS = 5;
+
+/** Reads a response into memory, but not more than `maxBytes`. */
+export async function readCapped(res: Response, maxBytes: number): Promise<Buffer> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  if (!res.body) return Buffer.alloc(0);
+  for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+    size += chunk.byteLength;
+    if (size > maxBytes) throw new Error("The server sent more data than expected.");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
 }
 
 /**
@@ -75,19 +114,20 @@ export async function fetchWithRetry(
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const maxAttempts = Math.max(1, opts.maxAttempts ?? 3);
   const baseDelayMs = opts.baseDelayMs ?? 1000;
+  const signal = opts.signal && init.signal ? AbortSignal.any([opts.signal, init.signal]) : opts.signal ?? init.signal ?? undefined;
 
   let lastErr: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     let res: Response | undefined;
     try {
-      res = await fetchWithTimeout(url, init, timeoutMs, opts.signal);
+      res = await fetchWithTimeout(url, init, timeoutMs, signal);
     } catch (err) {
-      if (opts.signal?.aborted) throw err; // user cancel — never swallow
+      if (signal?.aborted) throw err; // user cancel — never swallow
       lastErr = err;
       if (attempt >= maxAttempts) break;
       const delayMs = baseDelayMs * 2 ** (attempt - 1);
       opts.onRetry?.(attempt, delayMs, { message: err instanceof Error ? err.message : String(err) });
-      await abortableSleep(delayMs, opts.signal);
+      await abortableSleep(delayMs, signal);
       continue;
     }
 
@@ -101,7 +141,8 @@ export async function fetchWithRetry(
 
     const delayMs = retryAfterMs(res) ?? baseDelayMs * 2 ** (attempt - 1);
     opts.onRetry?.(attempt, delayMs, { status: res.status });
-    await abortableSleep(delayMs, opts.signal);
+    await res.body?.cancel().catch(() => undefined);
+    await abortableSleep(delayMs, signal);
   }
   throw lastErr ?? new Error("Request failed after retries.");
 }
@@ -140,16 +181,17 @@ async function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
     return;
   }
   if (signal.aborted) throw signal.reason ?? new Error("Request aborted.");
-  await new Promise((resolve, reject) => {
-    const timer = setTimeout(resolve, ms);
-    signal.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        reject(signal.reason ?? new Error("Request aborted."));
-      },
-      { once: true }
-    );
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      reject(signal.reason ?? new Error("Request aborted."));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
   });
 }
 

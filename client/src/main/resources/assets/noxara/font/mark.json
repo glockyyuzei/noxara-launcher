@@ -1,0 +1,1 @@
+{"providers": [{"type": "bitmap", "file": "noxara:font/mark.png", "ascent": 7, "height": 8, "chars": ["\ue000"]}, {"type": "reference", "id": "minecraft:include/default"}]}

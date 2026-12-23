@@ -12,6 +12,9 @@ import { randomUUID } from "node:crypto";
 import { app } from "electron";
 import { EventEmitter } from "node:events";
 import { logger } from "./logger";
+import { coreProblem } from "../security/core-check";
+import { childEnv } from "../security/child-env";
+import { reportBlocked } from "../security/log";
 
 /** An error surfaced from noxara-core (or a local bridge failure) with an optional
  * machine-readable `code` that callers match on to decide retry/classification
@@ -49,17 +52,45 @@ export class CoreBridge extends EventEmitter {
   private pending = new Map<string, PendingCall>();
   private buffer = "";
   private lastSweep = 0;
+  /** Set when the core file is not the one that was shipped. */
+  private refusal: string | null = null;
+
+  get refused(): string | null {
+    return this.refusal;
+  }
 
   start(): void {
     const binPath = this.resolveBinaryPath();
+    if (app.isPackaged) {
+      const problem = coreProblem(binPath, path.join(app.getAppPath(), "dist", "main", "core-hash.json"));
+      if (problem) {
+        this.refusal = `${problem}. Noxara will not run it. Reinstall the launcher from the official download.`;
+        reportBlocked("tampered", problem);
+        return;
+      }
+    }
     this.proc = spawn(binPath, [], {
       stdio: ["pipe", "pipe", "pipe"],
       // Inherit the NOXARA_LOG level set by app-settings.applyDebugLogLevel() (which
       // runs before coreBridge.start()). Hardcoding "info" here silently disabled the
       // Settings → Debug logging toggle: the core only ever ran at info even when the
       // user enabled verbose logging.
-      env: process.env,
+      env: childEnv(),
     });
+    const proc = this.proc;
+    const onProcessError = () => {
+      if (this.proc !== proc) return;
+      for (const pending of this.pending.values()) {
+        pending.reject(coreError("process_failed", "noxara-core process could not start or its pipe closed"));
+      }
+      this.pending.clear();
+      this.proc = null;
+      this.buffer = "";
+      proc.kill();
+      logger.error("[noxara-core] process or IPC pipe failed");
+    };
+    proc.on("error", onProcessError);
+    proc.stdin.on("error", onProcessError);
 
     this.proc.stdout.setEncoding("utf-8");
     this.proc.stdout.on("data", (chunk: string) => this.onStdout(chunk));
@@ -75,6 +106,7 @@ export class CoreBridge extends EventEmitter {
     });
 
     this.proc.on("exit", (code) => {
+      if (this.proc !== proc) return;
       logger.warn(`[noxara-core] exited with code ${code}`);
       for (const [, pending] of this.pending) {
         pending.settled = true;
@@ -169,6 +201,7 @@ export class CoreBridge extends EventEmitter {
    * `code === "timeout"` — the underlying work is still completing.
    */
   call<T>(method: string, params: unknown = {}, timeoutMs = 30_000): Promise<T> {
+    if (this.refusal) return Promise.reject(coreError("tampered", this.refusal));
     if (!this.proc) {
       return Promise.reject(coreError("not_running", "noxara-core is not running"));
     }

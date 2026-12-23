@@ -13,14 +13,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { getDb } from "./database";
 import { getInstanceDirById, listInstances } from "./instances";
 import { assertWithin } from "../filesystem/paths";
 import { registerDownload, unregisterDownload, signalFor } from "./download-control";
 import { startActivity, progressActivity, succeedActivity, failActivity, isActivityActive } from "./activity";
-import { fetchWithTimeout } from "./http";
+import { downloadFile } from "./download-file";
+import { MODRINTH_FILE_HOSTS } from "../security/hosts";
 import { createProgressCoalescer } from "./coalesce";
 import * as modrinth from "./modrinth";
 import type {
@@ -30,13 +30,11 @@ import type {
   ModLoader,
   ModUpdateInfo,
   ModrinthVersion,
+  ModrinthVersionFile,
 } from "../../shared/types/ipc";
 
 /** Emits "progress" / "complete" for the IPC layer to forward to the renderer. */
 export const modDownloadEvents = new EventEmitter();
-
-/** Hard ceiling for a single mod file download attempt (mirrors content.ts). */
-const DOWNLOAD_TIMEOUT_MS = 120_000;
 
 interface ModRow {
   id: string;
@@ -94,72 +92,37 @@ function instanceLoaderAndVersion(instanceId: string): { loader: ModLoader | nul
 }
 
 async function downloadWithProgress(
-  url: string,
+  file: ModrinthVersionFile,
   destPath: string,
   taskId: string,
   modName: string,
   instanceId: string
-): Promise<void> {
-  // When the user hits Cancel on the Downloads page this signal aborts mid-stream.
-  // The fetch also gets a hard timeout so a stalled server can't hang the install.
-  const res = await fetchWithTimeout(url, { signal: signalFor(taskId) }, DOWNLOAD_TIMEOUT_MS);
-  if (!res.ok || !res.body) {
-    throw new Error(`Download failed (${res.status}): ${res.statusText}`);
-  }
-  const totalBytes = Number(res.headers.get("content-length") ?? 0);
-  const reader = res.body.getReader();
-  const tmpPath = `${destPath}.part`;
-  const fileHandle = fs.createWriteStream(tmpPath);
+): Promise<string> {
   // Coalesce per-chunk progress so a fast stream can't flood the IPC channel and
   // renderer (keeps the activity overlay smooth at ~13 updates/sec).
-  const progress = createProgressCoalescer((bytesDownloaded, latestTotal) => {
-    modDownloadEvents.emit("progress", {
-      taskId,
-      modName,
-      instanceId,
-      bytesDownloaded,
-      totalBytes: latestTotal,
-    });
-    // Feed real byte deltas into the global activity manager (the activity owns
-    // the same taskId as this download, whether it's a standalone mod install or
-    // a repair/launch batch), so the overlay shows actual bytes + rate + ETA.
+  const progress = createProgressCoalescer((bytesDownloaded, totalBytes) => {
+    modDownloadEvents.emit("progress", { taskId, modName, instanceId, bytesDownloaded, totalBytes });
+    // The activity has the same taskId, so the overlay shows real bytes, rate and ETA.
     progressActivity(taskId, {
       currentBytes: bytesDownloaded,
-      totalBytes: latestTotal,
-      progress: latestTotal > 0 ? Math.min(1, bytesDownloaded / latestTotal) : undefined,
+      totalBytes,
+      progress: totalBytes > 0 ? Math.min(1, bytesDownloaded / totalBytes) : undefined,
     });
   });
-
-  let bytesDownloaded = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) {
-        await new Promise<void>((resolve, reject) => {
-          fileHandle.write(Buffer.from(value), (err) => (err ? reject(err) : resolve()));
-        });
-        bytesDownloaded += value.byteLength;
-        progress.push(bytesDownloaded, totalBytes);
-      }
-    }
-    progress.flush();
-    await new Promise<void>((resolve, reject) =>
-      fileHandle.close((err) => (err ? reject(err) : resolve()))
-    );
-    fs.renameSync(tmpPath, destPath);
-  } catch (err) {
-    await reader.cancel().catch(() => {});
-    fileHandle.close();
-    fs.rmSync(tmpPath, { force: true });
-    throw err;
-  }
-}
-
-function sha1Of(filePath: string): string {
-  const hash = createHash("sha1");
-  hash.update(fs.readFileSync(filePath));
-  return hash.digest("hex");
+  const { sha1 } = await downloadFile({
+    url: file.url,
+    dest: destPath,
+    hosts: MODRINTH_FILE_HOSTS,
+    hashes: file,
+    requireHash: true,
+    size: file.size,
+    label: file.filename,
+    // Cancel on the Downloads page aborts this signal.
+    signal: signalFor(taskId),
+    onProgress: (bytes, total) => progress.push(bytes, total),
+  });
+  progress.flush();
+  return sha1;
 }
 
 /** Shared install core used by the normal install flow, dependency auto-install,
@@ -209,27 +172,19 @@ async function installVersionFile(
     const safeFilename = path.basename(file.filename);
     const destPath = assertWithin(dir, safeFilename);
 
+    let actualSha1: string;
     try {
       if (opts.manageActivity) {
         progressActivity(taskId, {}, "downloading", { description: `Downloading ${version.name}` });
       }
-      await downloadWithProgress(file.url, destPath, taskId, version.name, instanceId);
+      actualSha1 = await downloadWithProgress(file, destPath, taskId, version.name, instanceId);
     } catch (err) {
       modDownloadEvents.emit("complete", {
         taskId,
         success: false,
         error: err instanceof Error ? err.message : "Download failed",
       });
-      if (opts.manageActivity) failActivity(taskId, err instanceof Error ? err.message : "Download failed");
       throw err;
-    }
-
-    const actualSha1 = sha1Of(destPath);
-    if (file.sha1 && actualSha1.toLowerCase() !== file.sha1.toLowerCase()) {
-      fs.rmSync(destPath, { force: true });
-      modDownloadEvents.emit("complete", { taskId, success: false, error: "Checksum mismatch" });
-      if (opts.manageActivity) failActivity(taskId, "Downloaded file failed checksum verification and was removed.");
-      throw new Error("Downloaded file failed checksum verification and was removed.");
     }
 
     const db = getDb();

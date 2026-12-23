@@ -1,0 +1,8 @@
+{
+  "26.3": {
+    "version": "0.3.0",
+    "file": "noxara-26.3.jar",
+    "sha256": "a9c3dd7062b2cc981da4fe802ef631b2b4419f1b88c20ea46788f4f75be09d2b",
+    "fabric": "0.20.1"
+  }
+}

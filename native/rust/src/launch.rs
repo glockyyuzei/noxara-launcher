@@ -94,6 +94,17 @@ const GAME_OUTPUT_QUEUE_CAP: usize = 5000;
 const GAME_OUTPUT_FLUSH_MS: u64 = 50;
 const GAME_OUTPUT_MAX_PER_FLUSH: usize = 400;
 
+/// Next line of a program's output. Java on Windows often prints in the system's own
+/// encoding. Reading that as strict UTF-8 stops at the first special letter, nobody
+/// empties the pipe after that and the game freezes once it is full.
+pub(crate) async fn next_text_line<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Option<String> {
+    let mut buf = Vec::new();
+    match reader.read_until(b'\n', &mut buf).await {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(String::from_utf8_lossy(&buf).trim_end_matches(['\r', '\n']).to_string()),
+    }
+}
+
 type OutputQueue = Arc<Mutex<VecDeque<GameOutputEvent>>>;
 
 /// Pushes a line onto the shared queue, dropping the oldest line if the queue is full
@@ -117,7 +128,7 @@ fn drain_output(queue: &OutputQueue, limit: usize) -> Vec<GameOutputEvent> {
 }
 
 /// Evaluates a Mojang "rules" array (OS/feature gating on libraries and arguments).
-fn rules_allow(rules: &Option<Vec<Value>>) -> bool {
+pub(crate) fn rules_allow(rules: &Option<Vec<Value>>) -> bool {
     let Some(rules) = rules else { return true };
     if rules.is_empty() {
         return true;
@@ -319,8 +330,15 @@ pub fn build_launch_args(
     subst.insert("assets_root", assets_dir.to_string_lossy().to_string());
     subst.insert("assets_index_name", detail.assets.clone());
     subst.insert("auth_uuid", account.uuid.clone());
-    subst.insert("auth_access_token", account.access_token.clone());
-    subst.insert("user_type", account.user_type.clone());
+    // Empty argv values are discarded by some loader argument parsers. Offline
+    // sessions still need a nonempty accessToken and Minecraft's legacy user type.
+    let offline = matches!(account.user_type.as_str(), "offline" | "legacy");
+    subst.insert("auth_access_token", if offline && account.access_token.is_empty() {
+        "0".to_string()
+    } else {
+        account.access_token.clone()
+    });
+    subst.insert("user_type", if offline { "legacy".to_string() } else { account.user_type.clone() });
     subst.insert("version_type", "release".to_string());
     subst.insert("user_properties", "{}".to_string());
     subst.insert("game_assets", assets_dir.to_string_lossy().to_string());
@@ -331,7 +349,7 @@ pub fn build_launch_args(
     // the classpath directly rather than us hardcoding -cp placement.
     subst.insert("natives_directory", natives_dir.to_string_lossy().to_string());
     subst.insert("launcher_name", "noxara-launcher".to_string());
-    subst.insert("launcher_version", "0.1.0".to_string());
+    subst.insert("launcher_version", env!("CARGO_PKG_VERSION").to_string());
     subst.insert("classpath", classpath.clone());
     subst.insert("classpath_separator", classpath_separator().to_string());
     subst.insert("library_directory", libraries_dir.to_string_lossy().to_string());
@@ -344,7 +362,7 @@ pub fn build_launch_args(
         format!("-Xms{}M", instance.min_ram_mb),
         format!("-Xmx{}M", instance.max_ram_mb),
         "-Dminecraft.launcher.brand=noxara-launcher".to_string(),
-        "-Dminecraft.launcher.version=0.1.0".to_string(),
+        concat!("-Dminecraft.launcher.version=", env!("CARGO_PKG_VERSION")).to_string(),
     ];
     args.extend(instance.extra_jvm_args.iter().cloned());
 
@@ -417,9 +435,9 @@ pub fn build_launch_args(
         game_args.push("--uuid".to_string());
         game_args.push(account.uuid.clone());
         game_args.push("--accessToken".to_string());
-        game_args.push(account.access_token.clone());
+        game_args.push(subst["auth_access_token"].clone());
         game_args.push("--userType".to_string());
-        game_args.push(account.user_type.clone());
+        game_args.push(subst["user_type"].clone());
     }
 
     // Vanilla version JSONs carry the auth/version flags in arguments.game; Forge
@@ -478,7 +496,9 @@ pub async fn launch_and_stream(instance: &LaunchInstance, args: Vec<String>, acc
     // still alive, refuse to spawn another. (Replacing the registry entry would drop
     // the old Child handle and, with kill_on_drop(true), kill the running game.) The
     // renderer guards the UI path, but the core must never silently kill a live game.
-    {
+    // Checking, starting and saving the process happen under one lock, so two launches at
+    // the same moment can't both start and a stop request always finds the process.
+    let (stdout, stderr, pid) = {
         let mut reg = running_registry().lock().unwrap();
         if let Some(existing) = reg.get_mut(&instance_id) {
             match existing.try_wait() {
@@ -489,32 +509,27 @@ pub async fn launch_and_stream(instance: &LaunchInstance, args: Vec<String>, acc
                 Err(_) => bail!("could not determine state of instance {instance_id}"),
             }
         }
-    }
 
-    let mut child = Command::new(&instance.java_path)
-        .args(&args)
-        .current_dir(&instance.instance_dir)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .context("failed to spawn Java process")?;
+        let mut child = Command::new(&instance.java_path)
+            .args(&args)
+            .current_dir(&instance.instance_dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .context("failed to spawn Java process")?;
+        let stdout = child.stdout.take().context("no stdout handle")?;
+        let stderr = child.stderr.take().context("no stderr handle")?;
+        let pid = child.id().unwrap_or(0);
+        reg.insert(instance_id.clone(), child);
+        (stdout, stderr, pid)
+    };
 
-    write_event(
-        "game.started",
-        GameStartedEvent {
-            instance_id: instance_id.clone(),
-            pid: child.id().unwrap_or(0),
-        },
-    );
+    write_event("game.started", GameStartedEvent { instance_id: instance_id.clone(), pid });
 
-    let stdout = child.stdout.take().context("no stdout handle")?;
-    let stderr = child.stderr.take().context("no stderr handle")?;
     // Own the secret as a String so it can be moved into 'static tokio::spawn tasks —
     // borrowing the &str param directly doesn't satisfy tokio::spawn's 'static bound.
     let redacted_token = access_token_to_redact.to_string();
-
-    running_registry().lock().unwrap().insert(instance_id.clone(), child);
 
     // Both readers push into one shared queue; a single forwarder drains it at a bounded
     // rate (see GAME_OUTPUT_* constants). Keeps the JVM's pipes drained regardless of
@@ -526,8 +541,8 @@ pub async fn launch_and_stream(instance: &LaunchInstance, args: Vec<String>, acc
     let secrets_out = vec![redacted_token.clone()];
     let q_out = Arc::clone(&queue);
     let out_task = tokio::spawn(async move {
-        let mut lines = BufReader::new(stdout).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
+        let mut reader = BufReader::new(stdout);
+        while let Some(line) = next_text_line(&mut reader).await {
             enqueue_output(
                 &q_out,
                 GameOutputEvent {
@@ -543,8 +558,8 @@ pub async fn launch_and_stream(instance: &LaunchInstance, args: Vec<String>, acc
     let secrets_err = vec![redacted_token];
     let q_err = Arc::clone(&queue);
     let err_task = tokio::spawn(async move {
-        let mut lines = BufReader::new(stderr).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
+        let mut reader = BufReader::new(stderr);
+        while let Some(line) = next_text_line(&mut reader).await {
             enqueue_output(
                 &q_err,
                 GameOutputEvent {
@@ -670,7 +685,50 @@ pub async fn stop_instance(instance_id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn output_keeps_flowing_after_text_that_is_not_utf8() {
+        let mut reader = BufReader::new(&b"one\r\ncaf\xe9\nthree"[..]);
+        assert_eq!(next_text_line(&mut reader).await.as_deref(), Some("one"));
+        assert_eq!(next_text_line(&mut reader).await.as_deref(), Some("caf\u{fffd}"));
+        assert_eq!(next_text_line(&mut reader).await.as_deref(), Some("three"));
+        assert_eq!(next_text_line(&mut reader).await, None);
+    }
     use crate::mojang::{AssetIndexRef, DownloadArtifact, Library, LibraryDownloads, VersionDownloads};
+
+    #[test]
+    fn offline_launch_supplies_nonempty_token_for_all_argument_formats() {
+        let client = std::env::temp_dir().join(format!("noxara-offline-regression-{}.jar", std::process::id()));
+        std::fs::write(&client, b"fixture").unwrap();
+        let instance: LaunchInstance = serde_json::from_value(serde_json::json!({
+            "instance_id": "fixture", "instance_dir": ".", "natives_dir": ".",
+            "libraries_dir": ".", "assets_dir": ".", "client_jar": client,
+            "java_path": "java", "min_ram_mb": 512, "max_ram_mb": 1024
+        })).unwrap();
+        let mut detail: VersionDetail = serde_json::from_value(serde_json::json!({
+            "id": "fixture", "mainClass": "Main", "assets": "fixture", "libraries": [],
+            "downloads": {"client": {"url": "", "sha1": "", "size": 0}},
+            "assetIndex": {"id": "fixture", "url": "", "sha1": "", "size": 0}
+        })).unwrap();
+        for user_type in ["legacy", "offline"] {
+            let account = LaunchAccount {
+                username: "Player".into(), uuid: "00000000000000000000000000000000".into(),
+                access_token: String::new(), user_type: user_type.into(),
+            };
+            for format in 0..3 {
+                detail.arguments = (format == 0).then(|| serde_json::json!({
+                    "game": ["--accessToken", "${auth_access_token}", "--userType", "${user_type}"]
+                }));
+                detail.legacy_arguments = (format == 1).then(|| "--accessToken ${auth_access_token} --userType ${user_type}".into());
+                let args = build_launch_args(&detail, &instance, &account).unwrap();
+                let token = args.iter().position(|s| s == "--accessToken").unwrap();
+                assert_eq!(args[token + 1], "0", "format {format}, account {user_type}");
+                let kind = args.iter().position(|s| s == "--userType").unwrap();
+                assert_eq!(args[kind + 1], "legacy");
+            }
+        }
+        std::fs::remove_file(client).unwrap();
+    }
 
     /// The Electron main process / renderer read game events as camelCase
     /// (instanceId, crashed, code, pid, stream, line). Regression guard against
@@ -717,7 +775,7 @@ mod tests {
     /// while a vanilla-style one that already declares `-cp` must not be duplicated.
     #[test]
     fn forge_version_gets_explicit_classpath() {
-        let mut detail = VersionDetail {
+        let detail = VersionDetail {
             id: "1.20.1-forge-47.4.22".to_string(),
             main_class: "cpw.mods.bootstraplauncher.BootstrapLauncher".to_string(),
             assets: "1.20".to_string(),

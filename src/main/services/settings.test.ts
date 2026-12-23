@@ -2,6 +2,13 @@ import { describe, it, expect } from "vitest";
 import { clampSettings, DEFAULT_SETTINGS } from "./settings";
 
 describe("clampSettings", () => {
+  it("defaults old profiles to domain-only privacy and validates the new setting", () => {
+    expect(clampSettings({}).discordServerPrivacy).toBe("domain");
+    expect(clampSettings({ discordServerPrivacy: "raw-ip" }).discordServerPrivacy).toBe("domain");
+    expect(clampSettings({ discordServerPrivacy: "hide" }).discordServerPrivacy).toBe("hide");
+    expect(clampSettings({ discordServerPrivacy: "disabled" }).discordServerPrivacy).toBe("disabled");
+    expect(clampSettings({ discordRpc: false }).discordRpc).toBe(false);
+  });
   it("returns defaults for an empty/corrupt store", () => {
     expect(clampSettings({})).toEqual(DEFAULT_SETTINGS);
   });
@@ -68,10 +75,40 @@ describe("clampSettings", () => {
     expect(out.discordRpc).toBe(DEFAULT_SETTINGS.discordRpc);
   });
 
+  it("enables 3D effects by default and honours the toggle", () => {
+    expect(DEFAULT_SETTINGS.ui3dEffects).toBe(true);
+    expect(clampSettings({}).ui3dEffects).toBe(true);
+    expect(clampSettings({ ui3dEffects: false }).ui3dEffects).toBe(false);
+    expect(clampSettings({ ui3dEffects: "off" }).ui3dEffects).toBe(true);
+  });
+
+  it("counts as online by default and honours the switch", () => {
+    expect(DEFAULT_SETTINGS.shareOnline).toBe(true);
+    expect(clampSettings({ shareOnline: false }).shareOnline).toBe(false);
+  });
+
   it("honours the discordRpc boolean", () => {
     expect(clampSettings({ discordRpc: false }).discordRpc).toBe(false);
     expect(clampSettings({ discordRpc: true }).discordRpc).toBe(true);
     expect(DEFAULT_SETTINGS.discordRpc).toBe(true);
+  });
+
+  it("defaults to the dark theme with full motion and validates both", () => {
+    expect(DEFAULT_SETTINGS.uiTheme).toBe("dark");
+    expect(DEFAULT_SETTINGS.motionPreference).toBe("full");
+    expect(clampSettings({}).uiTheme).toBe("dark");
+    expect(clampSettings({ uiTheme: "light" }).uiTheme).toBe("light");
+    expect(clampSettings({ uiTheme: "sepia" }).uiTheme).toBe("dark");
+    expect(clampSettings({ motionPreference: "system" }).motionPreference).toBe("system");
+    expect(clampSettings({ motionPreference: "off" }).motionPreference).toBe("off");
+    expect(clampSettings({ motionPreference: "bogus" }).motionPreference).toBe("full");
+  });
+
+  it("migrates the retired uiAnimations boolean to the motion preference", () => {
+    expect(clampSettings({ uiAnimations: false }).motionPreference).toBe("off");
+    expect(clampSettings({ uiAnimations: true }).motionPreference).toBe("full");
+    // An explicit motionPreference always wins over the legacy flag.
+    expect(clampSettings({ uiAnimations: false, motionPreference: "system" }).motionPreference).toBe("system");
   });
 
   it("rounds fractional numeric settings", () => {

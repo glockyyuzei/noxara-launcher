@@ -1,7 +1,7 @@
-# Noxara Launcher — Production Audit Report
+# Yuzei Launcher — Production Audit Report
 
 Date: 2026-08-17
-Scope: `src/main` (Electron main), `src/renderer` (React renderer), `native/rust` (noxara-core sidecar), shared IPC contract.
+Scope: `src/main` (Electron main), `src/renderer` (React renderer), `native/rust` (yuzei-core sidecar), shared IPC contract.
 Outcome: **6 fixes applied**, all verification suites green (`cargo test`, `tsc` typecheck, `vitest`, `eslint`, production builds for renderer/main/rust).
 
 ---
@@ -104,7 +104,7 @@ every account type). Real user skins are unaffected.
 - **Tokens are never logged**: `redact()` scrubs the access token from every console line
   before it reaches events/logs (`native/rust/src/launch.rs:424`); `src/main/services/logger.ts`
   scrubs `token`/`password`/`secret` keys; Microsoft tokens live only in keytar
-  (`NoxaraLauncher` service, `src/main/services/accounts.ts`).
+  (`YuzeiLauncher` service, `src/main/services/accounts.ts`; migrated from the legacy service).
 - **IPC surface is narrow**: only `src/main/preload.ts` exposes a typed `contextBridge` API;
   no raw `ipcRenderer`/Node globals reach the renderer; `openExternal` validates the host is
   a Microsoft domain (`src/main/ipc/handlers.ts`).

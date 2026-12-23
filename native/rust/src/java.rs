@@ -114,14 +114,7 @@ async fn fetch_json(client: &reqwest::Client, url: &str, cache_key: &str, ttl: D
         }
     }
 
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .with_context(|| format!("failed to reach {url}"))?
-        .error_for_status()
-        .with_context(|| format!("server returned an error for {url}"))?;
-    let bytes = resp.bytes().await?;
+    let bytes = crate::net::get_bytes(client, url, 32 * 1024 * 1024).await?;
     let value: serde_json::Value = serde_json::from_slice(&bytes).context("failed to parse Java runtime JSON")?;
     let _ = std::fs::write(&cache_file, &bytes);
     Ok(value)
@@ -274,6 +267,12 @@ pub async fn ensure_runtime(
         .get("files")
         .and_then(|v| v.as_object())
         .context("runtime manifest has no files map")?;
+
+    if !crate::paths::is_safe_name(&component)
+        || files.keys().any(|name| crate::paths::safe_relative(name).is_none())
+    {
+        return Err(crate::net::blocked("blocked-path", "The Java download listed a file outside its folder".into()));
+    }
 
     // The runtime manifest is a per-file listing (bin/, conf/, legal/, lib/, ...) with no
     // wrapper archive — download each file directly into dest/<component>/<relative path>,

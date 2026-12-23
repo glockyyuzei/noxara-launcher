@@ -30,131 +30,169 @@ import type {
   ModSearchQuery,
   MicrosoftDeviceCodeInfo,
   ModpackImportInput,
+  SecurityEvent,
   ServerInput,
   ServerPingResult,
 } from "../shared/types/ipc";
 
+/** Electron puts "Error invoking remote method '...'" in front of every error. The pages
+ * show these messages, so only the real text is passed on. */
+function invoke(channel: string, ...args: unknown[]) {
+  return ipcRenderer.invoke(channel, ...args).catch((err: unknown) => {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(message.replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, ""));
+  });
+}
+
 const api = {
-  getVersionManifest: (forceRefresh?: boolean) => ipcRenderer.invoke(IPC_CHANNELS.getVersionManifest, forceRefresh),
+  getVersionManifest: (forceRefresh?: boolean) => invoke(IPC_CHANNELS.getVersionManifest, forceRefresh),
 
-  detectJava: () => ipcRenderer.invoke(IPC_CHANNELS.detectJava),
-  testJavaPath: (path: string) => ipcRenderer.invoke(IPC_CHANNELS.testJavaPath, path),
-  ensureJavaRuntime: (majorVersion: number) => ipcRenderer.invoke(IPC_CHANNELS.ensureJavaRuntime, majorVersion),
+  detectJava: () => invoke(IPC_CHANNELS.detectJava),
+  testJavaPath: (path: string) => invoke(IPC_CHANNELS.testJavaPath, path),
+  ensureJavaRuntime: (majorVersion: number) => invoke(IPC_CHANNELS.ensureJavaRuntime, majorVersion),
 
-  listInstances: () => ipcRenderer.invoke(IPC_CHANNELS.listInstances),
-  createInstance: (input: CreateInstanceInput) => ipcRenderer.invoke(IPC_CHANNELS.createInstance, input),
-  updateInstance: (id: string, patch: UpdateInstanceInput) => ipcRenderer.invoke(IPC_CHANNELS.updateInstance, id, patch),
-  deleteInstance: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.deleteInstance, id),
-  duplicateInstance: (id: string, newName: string) => ipcRenderer.invoke(IPC_CHANNELS.duplicateInstance, id, newName),
-  openInstanceFolder: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.openInstanceFolder, id),
+  listInstances: () => invoke(IPC_CHANNELS.listInstances),
+  createInstance: (input: CreateInstanceInput) => invoke(IPC_CHANNELS.createInstance, input),
+  updateInstance: (id: string, patch: UpdateInstanceInput) => invoke(IPC_CHANNELS.updateInstance, id, patch),
+  deleteInstance: (id: string) => invoke(IPC_CHANNELS.deleteInstance, id),
+  duplicateInstance: (id: string, newName: string) => invoke(IPC_CHANNELS.duplicateInstance, id, newName),
+  openInstanceFolder: (id: string) => invoke(IPC_CHANNELS.openInstanceFolder, id),
 
-  listBackups: (instanceId: string) => ipcRenderer.invoke(IPC_CHANNELS.listBackups, instanceId),
+  listBackups: (instanceId: string) => invoke(IPC_CHANNELS.listBackups, instanceId),
   createBackup: (instanceId: string, label: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.createBackup, instanceId, label),
-  restoreBackup: (backupId: string) => ipcRenderer.invoke(IPC_CHANNELS.restoreBackup, backupId),
-  deleteBackup: (backupId: string) => ipcRenderer.invoke(IPC_CHANNELS.deleteBackup, backupId),
+    invoke(IPC_CHANNELS.createBackup, instanceId, label),
+  restoreBackup: (backupId: string) => invoke(IPC_CHANNELS.restoreBackup, backupId),
+  deleteBackup: (backupId: string) => invoke(IPC_CHANNELS.deleteBackup, backupId),
 
-  getStorageBreakdown: () => ipcRenderer.invoke(IPC_CHANNELS.getStorageBreakdown),
-  clearStorageCache: (categoryId: string) => ipcRenderer.invoke(IPC_CHANNELS.clearStorageCache, categoryId),
+  getStorageBreakdown: () => invoke(IPC_CHANNELS.getStorageBreakdown),
+  clearStorageCache: (categoryId: string) => invoke(IPC_CHANNELS.clearStorageCache, categoryId),
 
-  listAccounts: () => ipcRenderer.invoke(IPC_CHANNELS.listAccounts),
-  createOfflineProfile: (username: string) => ipcRenderer.invoke(IPC_CHANNELS.createOfflineProfile, username),
-  setActiveAccount: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.setActiveAccount, id),
-  removeAccount: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.removeAccount, id),
-  startMicrosoftLogin: (): Promise<MicrosoftDeviceCodeInfo> => ipcRenderer.invoke(IPC_CHANNELS.startMicrosoftLogin),
-  completeMicrosoftLogin: (deviceCode: string, pollIntervalSeconds: number, expiresInSeconds: number) =>
-    ipcRenderer.invoke(IPC_CHANNELS.completeMicrosoftLogin, deviceCode, pollIntervalSeconds, expiresInSeconds),
-  openExternal: (url: string) => ipcRenderer.invoke(IPC_CHANNELS.openExternal, url),
-  refreshAccountProfile: (accountId: string) => ipcRenderer.invoke(IPC_CHANNELS.refreshAccountProfile, accountId),
+  listAccounts: () => invoke(IPC_CHANNELS.listAccounts),
+  createOfflineProfile: (username: string) => invoke(IPC_CHANNELS.createOfflineProfile, username),
+  setActiveAccount: (id: string) => invoke(IPC_CHANNELS.setActiveAccount, id),
+  removeAccount: (id: string) => invoke(IPC_CHANNELS.removeAccount, id),
+  startMicrosoftLogin: (): Promise<MicrosoftDeviceCodeInfo> => invoke(IPC_CHANNELS.startMicrosoftLogin),
+  completeMicrosoftLogin: (loginId: string) => invoke(IPC_CHANNELS.completeMicrosoftLogin, loginId),
+  cancelMicrosoftLogin: () => invoke(IPC_CHANNELS.cancelMicrosoftLogin),
+  getNoxaraAccount: () => invoke(IPC_CHANNELS.getNoxaraAccount),
+  startNoxaraLogin: () => invoke(IPC_CHANNELS.startNoxaraLogin),
+  openNoxaraLogin: (id: string) => invoke(IPC_CHANNELS.openNoxaraLogin, id),
+  completeNoxaraLogin: (id: string) => invoke(IPC_CHANNELS.completeNoxaraLogin, id),
+  cancelNoxaraLogin: () => invoke(IPC_CHANNELS.cancelNoxaraLogin),
+  disconnectNoxara: () => invoke(IPC_CHANNELS.disconnectNoxara),
+  openNoxaraWebsite: () => invoke(IPC_CHANNELS.openNoxaraWebsite),
+  linkMinecraft: () => invoke(IPC_CHANNELS.linkMinecraft),
+  adminDoor: () => invoke(IPC_CHANNELS.adminDoor),
+  openAdmin: (password: string) => invoke(IPC_CHANNELS.openAdmin, password),
+  closeAdmin: () => invoke(IPC_CHANNELS.closeAdmin),
+  adminCall: <T>(page: string, query?: Record<string, string>, body?: object) => invoke(IPC_CHANNELS.adminCall, page, query, body) as Promise<T>,
+  adminPicture: (address: string) => invoke(IPC_CHANNELS.adminPicture, address),
+
+  listSecurityEvents: () => invoke(IPC_CHANNELS.listSecurityEvents),
+  onSecurityEvent: (cb: (event: SecurityEvent) => void) => {
+    const listener = (_: unknown, data: SecurityEvent) => cb(data);
+    ipcRenderer.on(IPC_CHANNELS.eventSecurity, listener);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.eventSecurity, listener);
+  },
+  openExternal: (url: string) => invoke(IPC_CHANNELS.openExternal, url),
+  refreshAccountProfile: (accountId: string) => invoke(IPC_CHANNELS.refreshAccountProfile, accountId),
 
   launchInstance: (id: string, extraGameArgs?: string[]) =>
-    ipcRenderer.invoke(IPC_CHANNELS.launchInstance, id, extraGameArgs),
-  listRunningInstances: () => ipcRenderer.invoke(IPC_CHANNELS.listRunningInstances),
-  killInstance: (instanceId: string) => ipcRenderer.invoke(IPC_CHANNELS.killInstance, instanceId),
+    invoke(IPC_CHANNELS.launchInstance, id, extraGameArgs),
+  listRunningInstances: () => invoke(IPC_CHANNELS.listRunningInstances),
+  killInstance: (instanceId: string) => invoke(IPC_CHANNELS.killInstance, instanceId),
 
-  getForgeVersions: (mcVersion: string) => ipcRenderer.invoke(IPC_CHANNELS.getForgeVersions, mcVersion),
-  getNeoForgeVersions: (mcVersion: string) => ipcRenderer.invoke(IPC_CHANNELS.getNeoForgeVersions, mcVersion),
+  getForgeVersions: (mcVersion: string) => invoke(IPC_CHANNELS.getForgeVersions, mcVersion),
+  getNeoForgeVersions: (mcVersion: string) => invoke(IPC_CHANNELS.getNeoForgeVersions, mcVersion),
   getFabricLoaderVersions: (mcVersion: string, forceRefresh?: boolean) =>
-    ipcRenderer.invoke(IPC_CHANNELS.getFabricLoaderVersions, mcVersion, forceRefresh),
+    invoke(IPC_CHANNELS.getFabricLoaderVersions, mcVersion, forceRefresh),
   getQuiltLoaderVersions: (mcVersion: string, forceRefresh?: boolean) =>
-    ipcRenderer.invoke(IPC_CHANNELS.getQuiltLoaderVersions, mcVersion, forceRefresh),
+    invoke(IPC_CHANNELS.getQuiltLoaderVersions, mcVersion, forceRefresh),
 
-  searchMods: (query: ModSearchQuery) => ipcRenderer.invoke(IPC_CHANNELS.searchMods, query),
-  getModCategories: () => ipcRenderer.invoke(IPC_CHANNELS.getModCategories),
+  searchMods: (query: ModSearchQuery) => invoke(IPC_CHANNELS.searchMods, query),
+  getModCategories: () => invoke(IPC_CHANNELS.getModCategories),
   getModVersions: (projectId: string, loader?: ModLoader, gameVersion?: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.getModVersions, projectId, loader, gameVersion),
+    invoke(IPC_CHANNELS.getModVersions, projectId, loader, gameVersion),
   installMod: (instanceId: string, projectId: string, versionId: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.installMod, instanceId, projectId, versionId),
-  listInstalledMods: (instanceId: string) => ipcRenderer.invoke(IPC_CHANNELS.listInstalledMods, instanceId),
-  removeMod: (instanceId: string, modId: string) => ipcRenderer.invoke(IPC_CHANNELS.removeMod, instanceId, modId),
-  checkModUpdates: (instanceId: string) => ipcRenderer.invoke(IPC_CHANNELS.checkModUpdates, instanceId),
+    invoke(IPC_CHANNELS.installMod, instanceId, projectId, versionId),
+  listInstalledMods: (instanceId: string) => invoke(IPC_CHANNELS.listInstalledMods, instanceId),
+  removeMod: (instanceId: string, modId: string) => invoke(IPC_CHANNELS.removeMod, instanceId, modId),
+  checkModUpdates: (instanceId: string) => invoke(IPC_CHANNELS.checkModUpdates, instanceId),
   getModDependencies: (instanceId: string, versionId: string): Promise<ModDependenciesResult> =>
-    ipcRenderer.invoke(IPC_CHANNELS.getModDependencies, instanceId, versionId),
+    invoke(IPC_CHANNELS.getModDependencies, instanceId, versionId),
 
   installContent: (instanceId: string, versionId: string, category: ContentCategory) =>
-    ipcRenderer.invoke(IPC_CHANNELS.installContent, instanceId, versionId, category),
+    invoke(IPC_CHANNELS.installContent, instanceId, versionId, category),
   listInstalledContent: (instanceId: string, category: ContentCategory) =>
-    ipcRenderer.invoke(IPC_CHANNELS.listInstalledContent, instanceId, category),
+    invoke(IPC_CHANNELS.listInstalledContent, instanceId, category),
   removeContent: (instanceId: string, itemId: string, category: ContentCategory) =>
-    ipcRenderer.invoke(IPC_CHANNELS.removeContent, instanceId, itemId, category),
+    invoke(IPC_CHANNELS.removeContent, instanceId, itemId, category),
   setContentEnabled: (instanceId: string, itemId: string, category: ContentCategory, enabled: boolean) =>
-    ipcRenderer.invoke(IPC_CHANNELS.setContentEnabled, instanceId, itemId, category, enabled),
-  checkModpackUpdates: (instanceId: string) => ipcRenderer.invoke(IPC_CHANNELS.checkModpackUpdates, instanceId),
+    invoke(IPC_CHANNELS.setContentEnabled, instanceId, itemId, category, enabled),
+  checkModpackUpdates: (instanceId: string) => invoke(IPC_CHANNELS.checkModpackUpdates, instanceId),
   checkContentUpdates: (instanceId: string, category: ContentCategory) =>
-    ipcRenderer.invoke(IPC_CHANNELS.checkContentUpdates, instanceId, category),
+    invoke(IPC_CHANNELS.checkContentUpdates, instanceId, category),
 
-  pickModpackFile: (): Promise<string | null> => ipcRenderer.invoke(IPC_CHANNELS.pickModpackFile),
-  importModpackFromFile: (mrpackPath: string, input: ModpackImportInput) =>
-    ipcRenderer.invoke(IPC_CHANNELS.importModpackFromFile, mrpackPath, input),
+  pickModpackFile: (): Promise<string | null> => invoke(IPC_CHANNELS.pickModpackFile),
+  pickModpackFolder: (): Promise<string | null> => invoke(IPC_CHANNELS.pickModpackFolder),
+  probeModpack: (packPath: string) => invoke(IPC_CHANNELS.probeModpack, packPath),
+  importModpackFromFile: (packPath: string, input: ModpackImportInput) =>
+    invoke(IPC_CHANNELS.importModpackFromFile, packPath, input),
   installModpackNewInstance: (versionId: string, input: ModpackImportInput) =>
-    ipcRenderer.invoke(IPC_CHANNELS.installModpackNewInstance, versionId, input),
+    invoke(IPC_CHANNELS.installModpackNewInstance, versionId, input),
   pickModpackSavePath: (defaultFileName: string): Promise<string | null> =>
-    ipcRenderer.invoke(IPC_CHANNELS.pickModpackSavePath, defaultFileName),
+    invoke(IPC_CHANNELS.pickModpackSavePath, defaultFileName),
   exportModpack: (instanceId: string, destPath: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.exportModpack, instanceId, destPath),
+    invoke(IPC_CHANNELS.exportModpack, instanceId, destPath),
 
-  listDownloadTasks: (): Promise<DownloadTaskInfo[]> => ipcRenderer.invoke(IPC_CHANNELS.listDownloadTasks),
-  cancelDownload: (taskId: string) => ipcRenderer.invoke(IPC_CHANNELS.cancelDownload, taskId),
-  retryDownload: (taskId: string) => ipcRenderer.invoke(IPC_CHANNELS.retryDownload, taskId),
+  listDownloadTasks: (): Promise<DownloadTaskInfo[]> => invoke(IPC_CHANNELS.listDownloadTasks),
+  cancelDownload: (taskId: string) => invoke(IPC_CHANNELS.cancelDownload, taskId),
+  retryDownload: (taskId: string) => invoke(IPC_CHANNELS.retryDownload, taskId),
 
-  listActivities: (): Promise<ActivityListPayload> => ipcRenderer.invoke(IPC_CHANNELS.listActivities),
-  cancelActivity: (activityId: string) => ipcRenderer.invoke(IPC_CHANNELS.cancelActivity, activityId),
-  retryActivity: (activityId: string) => ipcRenderer.invoke(IPC_CHANNELS.retryActivity, activityId),
-  clearCompletedActivities: () => ipcRenderer.invoke(IPC_CHANNELS.clearCompletedActivities),
+  listActivities: (): Promise<ActivityListPayload> => invoke(IPC_CHANNELS.listActivities),
+  cancelActivity: (activityId: string) => invoke(IPC_CHANNELS.cancelActivity, activityId),
+  retryActivity: (activityId: string) => invoke(IPC_CHANNELS.retryActivity, activityId),
+  clearCompletedActivities: () => invoke(IPC_CHANNELS.clearCompletedActivities),
 
   checkInstanceHealth: (instanceId: string): Promise<InstanceHealthReport> =>
-    ipcRenderer.invoke(IPC_CHANNELS.checkInstanceHealth, instanceId),
+    invoke(IPC_CHANNELS.checkInstanceHealth, instanceId),
   repairInstance: (instanceId: string): Promise<InstanceHealthReport> =>
-    ipcRenderer.invoke(IPC_CHANNELS.repairInstance, instanceId),
+    invoke(IPC_CHANNELS.repairInstance, instanceId),
 
-  listServers: (instanceId?: string | null) => ipcRenderer.invoke(IPC_CHANNELS.listServers, instanceId),
-  addServer: (input: ServerInput) => ipcRenderer.invoke(IPC_CHANNELS.addServer, input),
-  updateServer: (id: string, input: Partial<ServerInput>) => ipcRenderer.invoke(IPC_CHANNELS.updateServer, id, input),
-  removeServer: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.removeServer, id),
+  listServers: (instanceId?: string | null) => invoke(IPC_CHANNELS.listServers, instanceId),
+  addServer: (input: ServerInput) => invoke(IPC_CHANNELS.addServer, input),
+  updateServer: (id: string, input: Partial<ServerInput>) => invoke(IPC_CHANNELS.updateServer, id, input),
+  removeServer: (id: string) => invoke(IPC_CHANNELS.removeServer, id),
   pingServer: (address: string, port: number): Promise<ServerPingResult> =>
-    ipcRenderer.invoke(IPC_CHANNELS.pingServer, address, port),
+    invoke(IPC_CHANNELS.pingServer, address, port),
 
-  getSettings: () => ipcRenderer.invoke(IPC_CHANNELS.getSettings),
-  setSettings: (partial: Record<string, unknown>) => ipcRenderer.invoke(IPC_CHANNELS.setSettings, partial),
-  getSystemInfo: () => ipcRenderer.invoke(IPC_CHANNELS.getSystemInfo),
-  pickFolder: (title: string) => ipcRenderer.invoke(IPC_CHANNELS.pickFolder, title),
-  pickJavaExecutable: () => ipcRenderer.invoke(IPC_CHANNELS.pickJavaExecutable),
-  openDataDirectory: () => ipcRenderer.invoke(IPC_CHANNELS.openDataDirectory),
+  getSettings: () => invoke(IPC_CHANNELS.getSettings),
+  setSettings: (partial: Record<string, unknown>) => invoke(IPC_CHANNELS.setSettings, partial),
+  getSystemInfo: () => invoke(IPC_CHANNELS.getSystemInfo),
+  pickFolder: (title: string) => invoke(IPC_CHANNELS.pickFolder, title),
+  pickJavaExecutable: () => invoke(IPC_CHANNELS.pickJavaExecutable),
+  openDataDirectory: () => invoke(IPC_CHANNELS.openDataDirectory),
 
-  listSkins: () => ipcRenderer.invoke(IPC_CHANNELS.listSkins),
+  listSkins: () => invoke(IPC_CHANNELS.listSkins),
   uploadSkin: (name: string, base64Png: string, model: "classic" | "slim") =>
-    ipcRenderer.invoke(IPC_CHANNELS.uploadSkin, name, base64Png, model),
-  deleteSkin: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.deleteSkin, id),
-  renameSkin: (id: string, name: string) => ipcRenderer.invoke(IPC_CHANNELS.renameSkin, id, name),
-  getAccountSkin: (accountId: string) => ipcRenderer.invoke(IPC_CHANNELS.getAccountSkin, accountId),
+    invoke(IPC_CHANNELS.uploadSkin, name, base64Png, model),
+  deleteSkin: (id: string) => invoke(IPC_CHANNELS.deleteSkin, id),
+  renameSkin: (id: string, name: string) => invoke(IPC_CHANNELS.renameSkin, id, name),
+  getAccountSkin: (accountId: string) => invoke(IPC_CHANNELS.getAccountSkin, accountId),
   applySkin: (accountId: string, skinId: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.applySkin, accountId, skinId),
+    invoke(IPC_CHANNELS.applySkin, accountId, skinId),
   getAccountSkinTexture: (accountId: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.getAccountSkinTexture, accountId),
+    invoke(IPC_CHANNELS.getAccountSkinTexture, accountId),
 
   windowMinimize: () => ipcRenderer.send(IPC_CHANNELS.windowMinimize),
   windowMaximize: () => ipcRenderer.send(IPC_CHANNELS.windowMaximize),
   windowClose: () => ipcRenderer.send(IPC_CHANNELS.windowClose),
+  windowIsMaximized: () => invoke(IPC_CHANNELS.windowIsMaximized),
+  onWindowStateChanged: (cb: (isMaximized: boolean) => void) => {
+    const listener = (_e: unknown, isMaximized: boolean) => cb(isMaximized);
+    ipcRenderer.on(IPC_CHANNELS.eventWindowStateChanged, listener);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.eventWindowStateChanged, listener);
+  },
 
   onDownloadProgress: (cb: (payload: DownloadProgressPayload) => void) => {
     const listener = (_e: unknown, payload: DownloadProgressPayload) => cb(payload);

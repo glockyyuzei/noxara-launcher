@@ -22,12 +22,12 @@ export function InstanceStateBadge({ instanceId }: { instanceId: string }) {
   if (!meta.color) return null;
   return (
     <span
-      className={`flex items-center gap-1 text-[9px] font-medium bg-black/70 backdrop-blur-sm px-1.5 py-0.5 rounded ${meta.color}`}
+      className={`flex items-center gap-1 text-xs font-medium bg-noxara-black border border-noxara-border px-1.5 py-0.5 ${meta.color}`}
     >
       {meta.icon === "play" && <Play size={8} fill="currentColor" />}
       {meta.icon === "spinner" && <Loader2 size={8} className="animate-spin" />}
       {meta.icon === "alert" && <AlertTriangle size={8} />}
-      {meta.label}
+      {meta.label.charAt(0) + meta.label.slice(1).toLowerCase()}
     </span>
   );
 }

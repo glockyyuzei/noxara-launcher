@@ -13,10 +13,9 @@ import type {
   ModrinthVersion,
   ModSearchQuery,
 } from "../../shared/types/ipc";
-import { fetchWithRetry } from "./http";
+import { fetchWithRetry, NOXARA_USER_AGENT } from "./http";
 
 const API_BASE = "https://api.modrinth.com/v2";
-const USER_AGENT = "NoxaraLauncher/0.1.0 (https://github.com/noxara-labs/noxara-launcher)";
 
 /** Modrinth is behind rate limits and occasionally throws 429/5xx under load. The
  * shared retry helper honors Retry-After, backs off on 5xx, and caps each attempt so
@@ -28,7 +27,7 @@ async function modrinthFetch<T>(path: string, params?: Record<string, string>): 
       if (v !== undefined && v !== "") url.searchParams.set(k, v);
     }
   }
-  const res = await fetchWithRetry(url, { headers: { "User-Agent": USER_AGENT } }, { maxAttempts: 3 });
+  const res = await fetchWithRetry(url, { headers: { "User-Agent": NOXARA_USER_AGENT } }, { maxAttempts: 3 });
   if (!res.ok) {
     // Distinguish "slow down" from "gone wrong" so the user sees actionable text.
     if (res.status === 429) {
@@ -205,6 +204,7 @@ function rawVersionToVersion(v: ModrinthVersionRaw): ModrinthVersion {
       filename: f.filename,
       url: f.url,
       sha1: f.hashes.sha1,
+      sha512: f.hashes.sha512,
       size: f.size,
       primary: f.primary,
     })),

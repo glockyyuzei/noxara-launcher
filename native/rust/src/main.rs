@@ -8,6 +8,8 @@ mod modpack;
 mod mojang;
 mod natives;
 mod neoforge;
+mod net;
+mod paths;
 mod protocol;
 mod quilt;
 
@@ -27,6 +29,9 @@ use crate::quilt::QuiltApiError;
 fn classify_error_code(err: &anyhow::Error) -> &'static str {
     if err.downcast_ref::<downloads::DownloadCancelled>().is_some() {
         return "cancelled";
+    }
+    if err.chain().any(|cause| cause.is::<net::Blocked>()) {
+        return "blocked";
     }
     if let Some(fabric_err) = err.downcast_ref::<FabricApiError>() {
         return fabric_err.code;
@@ -52,20 +57,12 @@ fn classify_error_code(err: &anyhow::Error) -> &'static str {
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr) // stdout is reserved for the RPC protocol
-        .with_env_filter(std::env::var("NOXARA_LOG").unwrap_or_else(|_| "info".to_string()))
+        .with_env_filter(std::env::var("NOXARA_LOG").or_else(|_| std::env::var("YUZEI_LOG")).unwrap_or_else(|_| "info".to_string()))
         .init();
 
     tracing::info!("noxara-core starting");
 
-    let http = Arc::new(
-        reqwest::Client::builder()
-            .user_agent("NoxaraLauncher/0.1 (+https://noxara.dev)")
-            // 30s was too aggressive for larger asset files (music/sound tracks can be
-            // several MB) — a slow connection legitimately needs more time per file,
-            // and download_single now retries on top of this anyway.
-            .timeout(std::time::Duration::from_secs(120))
-            .build()?,
-    );
+    let http = Arc::new(net::build_client()?);
 
     let stdin = tokio::io::stdin();
     let mut lines = BufReader::new(stdin);
@@ -602,7 +599,9 @@ async fn dispatch(http: &reqwest::Client, req: &RpcRequest) -> anyhow::Result<se
                 .get("destDir")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| anyhow::anyhow!("missing destDir"))?;
-            let entries = modpack::extract(zip_path, dest_dir).await?;
+            // Backups are made by the launcher itself and can be much bigger than a pack.
+            let own_backup = req.params.get("ownBackup").and_then(|v| v.as_bool()).unwrap_or(false);
+            let entries = modpack::extract(zip_path, dest_dir, own_backup).await?;
             Ok(json!({ "entries": entries }))
         }
 

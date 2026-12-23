@@ -1,10 +1,11 @@
-import { useEffect, lazy, Suspense, useState } from "react";
-import { Routes, Route } from "react-router-dom";
+import { useEffect, lazy, Suspense, useState, useRef } from "react";
+import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { TitleBar } from "./layouts/TitleBar";
 import { Sidebar } from "./layouts/Sidebar";
 import { ToastContainer } from "./components/ToastContainer";
 import { ActivityOverlay } from "./components/ActivityOverlay";
 import { CommandPalette } from "./components/CommandPalette";
+import { PointerLight } from "./components/PointerLight";
 import { useLaunchStore } from "./stores/useLaunchStore";
 import { useAccountStore } from "./stores/useAccountStore";
 import { useActivityStore } from "./stores/useActivityStore";
@@ -20,16 +21,32 @@ import ModsPage from "./pages/ModsPage";
 import ModpacksPage from "./pages/ModpacksPage";
 import ResourcePacksPage from "./pages/ResourcePacksPage";
 import ShadersPage from "./pages/ShadersPage";
-import ServersPage from "./pages/ServersPage";
 import DownloadsPage from "./pages/DownloadsPage";
 import SettingsPage from "./pages/SettingsPage";
 import StoragePage from "./pages/StoragePage";
 
 // The 3D skin viewer pulls in three.js (~600 kB), so SkinsPage is loaded on demand to
 // keep it out of the initial bundle.
+const AdminPage = lazy(() => import("./pages/AdminPage"));
 const SkinsPage = lazy(() => import("./pages/SkinsPage"));
 
 export default function App() {
+  const location = useLocation();
+  const routeContent = useRef<HTMLDivElement>(null);
+
+  // A new page starts at the top, not where the last one was scrolled to.
+  useEffect(() => {
+    routeContent.current?.closest("main")?.scrollTo({ top: 0 });
+  }, [location.pathname]);
+
+  useEffect(() => {
+    const element = routeContent.current;
+    if (!element) return;
+    // Restart the presentation only, preserving route component state on parameter changes.
+    element.classList.remove("yz-route");
+    void element.offsetWidth;
+    element.classList.add("yz-route");
+  }, [location.pathname]);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const appendLogs = useLaunchStore((s) => s.appendLogs);
   const markRunning = useLaunchStore((s) => s.markRunning);
@@ -92,6 +109,9 @@ export default function App() {
     const offActivityUpdated = window.noxara.onActivityUpdated((p) => applyActivityUpdate(p));
     const offActivityRemoved = window.noxara.onActivityRemoved((p) => applyActivityRemoved(p));
     hydrateActivities();
+    const offSecurity = window.noxara.onSecurityEvent((event) =>
+      toast.error("Noxara blocked something", `${event.message}. See Settings > Security.`)
+    );
 
     // Reconcile running state against the core's actual process registry so the UI
     // stays accurate even if a process is killed manually or crashes without events.
@@ -106,6 +126,7 @@ export default function App() {
       offExit();
       offActivityUpdated();
       offActivityRemoved();
+      offSecurity();
       clearInterval(pollTimer);
       window.removeEventListener("focus", onFocus);
     };
@@ -125,10 +146,11 @@ export default function App() {
 
   return (
     <div className="h-screen w-screen flex flex-col bg-noxara-black">
+      <PointerLight />
       <TitleBar onOpenSearch={() => setPaletteOpen(true)} />
       <div className="flex flex-1 min-h-0">
         <Sidebar />
-        <main className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden">
+        <main className="relative flex-1 min-w-0 overflow-y-auto overflow-x-hidden">
           <Suspense
             fallback={
               <div className="flex h-full items-center justify-center p-8">
@@ -136,6 +158,7 @@ export default function App() {
               </div>
             }
           >
+            <div className="yz-route" ref={routeContent}>
             <Routes>
               <Route path="/" element={<HomePage />} />
               <Route path="/instances" element={<InstancesPage />} />
@@ -146,12 +169,14 @@ export default function App() {
               <Route path="/mods" element={<ModsPage />} />
               <Route path="/resourcepacks" element={<ResourcePacksPage />} />
               <Route path="/shaders" element={<ShadersPage />} />
-              <Route path="/servers" element={<ServersPage />} />
+              <Route path="/servers" element={<Navigate to="/" replace />} />
               <Route path="/skins" element={<SkinsPage />} />
               <Route path="/downloads" element={<DownloadsPage />} />
               <Route path="/storage" element={<StoragePage />} />
+              <Route path="/admin" element={<AdminPage />} />
               <Route path="/settings" element={<SettingsPage />} />
             </Routes>
+            </div>
           </Suspense>
         </main>
       </div>

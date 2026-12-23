@@ -9,3 +9,5 @@
  * without editing source.
  */
 export const DISCORD_APP_ID = "1538728135795941497";
+
+// The pictures are not uploaded at Discord. They come from the website (/discord/*.png), see presence.ts.

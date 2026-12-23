@@ -38,7 +38,7 @@ export const LOADERS: LoaderDefinition[] = [
   { id: "quilt", name: "Quilt", description: "Fabric-compatible loader built for the community." },
 ];
 
-export function loaderDefinition(id: LoaderId): LoaderDefinition {
+function loaderDefinition(id: LoaderId): LoaderDefinition {
   return LOADERS.find((l) => l.id === id) ?? { id, name: id, description: "" };
 }
 

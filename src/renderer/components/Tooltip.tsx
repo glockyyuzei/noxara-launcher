@@ -1,4 +1,5 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { usePresence } from "../lib/usePresence";
 
 interface TooltipProps {
   label: string;
@@ -17,9 +18,12 @@ const SIDE_CLASSES: Record<NonNullable<TooltipProps["side"]>, string> = {
 /** Delayed tooltip meant for icon-only controls; wrap a single focusable child. */
 export function Tooltip({ label, children, side = "top", delay = 400 }: TooltipProps) {
   const [visible, setVisible] = useState(false);
+  const presence = usePresence(visible);
   const timer = useRef<ReturnType<typeof setTimeout>>();
+  useEffect(() => () => clearTimeout(timer.current), []);
 
   function show() {
+    clearTimeout(timer.current);
     timer.current = setTimeout(() => setVisible(true), delay);
   }
   function hide() {
@@ -36,10 +40,12 @@ export function Tooltip({ label, children, side = "top", delay = 400 }: TooltipP
       onBlur={hide}
     >
       {children}
-      {visible && (
+      {presence.mounted && (
         <span
           role="tooltip"
-          className={`pointer-events-none absolute z-50 whitespace-nowrap rounded bg-noxara-elevated border border-noxara-border-strong px-2 py-1 text-xs text-noxara-text shadow-lg animate-fade-in ${SIDE_CLASSES[side]}`}
+          data-exiting={!presence.visible}
+          aria-hidden={!presence.visible}
+          className={`pointer-events-none absolute z-50 whitespace-nowrap rounded bg-noxara-elevated border border-noxara-border-strong px-2 py-1 text-xs text-noxara-text animate-fade-in ${SIDE_CLASSES[side]}`}
         >
           {label}
         </span>

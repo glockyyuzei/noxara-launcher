@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
 import {
   AlertTriangle,
   Archive,
@@ -20,6 +21,7 @@ import { useActivityStore, selectRecent } from "../stores/useActivityStore";
 import { ActivityIndicator, selectActive } from "./ActivityIndicator";
 import { formatBytes, formatEta, formatSpeed } from "../utils/format";
 import type { ActivityRecord, ActivityType } from "@shared/types/ipc";
+import { usePresence } from "../lib/usePresence";
 
 const TYPE_ICONS: Record<ActivityType, typeof Package> = {
   minecraft: Download,
@@ -81,11 +83,11 @@ function ProgressBar({ activity }: { activity: ActivityRecord }) {
   if (!active) return null;
 
   return (
-    <div className="h-1.5 w-full rounded-full bg-noxara-elevated overflow-hidden">
+    <div className="yz-progress w-full mt-2" role="progressbar" aria-label={activity.title} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct ?? undefined}>
       {pct !== null ? (
-        <div className="h-full rounded-full bg-noxara-white/80 transition-[width] duration-200" style={{ width: `${pct}%` }} />
+        <div style={{ width: `${pct}%` }} />
       ) : (
-        <div className="h-full w-full rounded-full bg-noxara-white/80 animate-shimmer" style={{ backgroundImage: "linear-gradient(90deg, transparent 0%, rgba(232,232,232,0.35) 50%, transparent 100%)", backgroundSize: "200% 100%" }} />
+        <div className="w-full yz-progress-indeterminate" />
       )}
     </div>
   );
@@ -142,7 +144,7 @@ function ActivityRow({ activity, terminal }: { activity: ActivityRecord; termina
           ) : null;
         })()}
         {terminalIcon && (
-          <div className={`mt-1 inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide ${statusBadgeClass(activity.status)}`}>
+          <div className={`mt-1 inline-flex items-center gap-1 border px-1.5 py-0.5 text-xs font-medium ${statusBadgeClass(activity.status)}`}>
             {activity.status}
           </div>
         )}
@@ -174,9 +176,11 @@ function ActivityRow({ activity, terminal }: { activity: ActivityRecord; termina
 }
 
 export function ActivityOverlay() {
+  const { pathname } = useLocation();
   const activities = useActivityStore((s) => s.activities);
   const clearCompleted = useActivityStore((s) => s.clearCompleted);
   const [open, setOpen] = useState(false);
+  const presence = usePresence(open);
   const prevActiveIds = useRef<string[]>([]);
 
   const active = selectActive(activities);
@@ -196,12 +200,13 @@ export function ActivityOverlay() {
     if (active.length === 0 && recent.length === 0) setOpen(false);
   }, [active.length, recent.length]);
 
-  if (activities.length === 0) return null;
+  // The Downloads page already lists everything.
+  if (activities.length === 0 || pathname === "/downloads") return null;
 
   return (
     <div className="fixed bottom-4 right-4 z-[90] flex flex-col items-end gap-2">
-      {open ? (
-        <div className="w-80 max-w-[calc(100vw-2rem)] yz-card shadow-popover bg-noxara-surface/95 backdrop-blur animate-modal-in overflow-hidden">
+      {presence.mounted ? (
+        <div data-exiting={!presence.visible} className="w-80 max-w-[calc(100vw-2rem)] yz-card animate-modal-in">
           <div className="flex items-center justify-between px-3 py-2 border-b border-noxara-border">
             <div className="text-xs font-semibold uppercase tracking-wide text-noxara-subtle">
               {active.length > 0 ? `${active.length} active` : "Recent"}

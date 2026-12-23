@@ -13,7 +13,7 @@
  * return null, letting the UI render a clean initial-based fallback.
  */
 import { nativeImage } from "electron";
-import { fetchWithTimeout } from "./http";
+import { fetchWithTimeout, readCapped } from "./http";
 
 /** Crops the front face of the head from a Minecraft skin texture and upscales it to a
  * displayable square. Mojang textures are 64x64; the head's front face lives in the
@@ -46,7 +46,7 @@ async function downloadBuffer(url: string): Promise<Buffer | null> {
   try {
     const resp = await fetchWithTimeout(url, {});
     if (!resp.ok) return null;
-    const buf = Buffer.from(await resp.arrayBuffer());
+    const buf = await readCapped(resp, 4 * 1024 * 1024);
     return buf.length > 0 ? buf : null;
   } catch {
     return null;

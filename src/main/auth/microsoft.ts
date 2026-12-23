@@ -5,20 +5,21 @@
  * Flow: Microsoft (device code) -> Xbox Live -> XSTS -> Minecraft Services -> Profile.
  *
  * IMPORTANT â€” this requires a real Azure AD application registration:
- * Noxara Labs must register an app at https://portal.azure.com (Entra ID > App registrations)
+ * Noxara Launcher must register an app at https://portal.azure.com (Entra ID > App registrations)
  * as a "Public client / native" app with the Xbox Live sign-in permission, then set
  * NOXARA_MSA_CLIENT_ID below via environment/config. Without a real client ID, this code
  * is correct but cannot complete a login â€” there is no working substitute for that
 * credential, and this codebase does not fabricate one.
  */
 
-import { fetchWithTimeout } from "../services/http";
+import { fetchWithTimeout, NOXARA_USER_AGENT } from "../services/http";
 import { MSA_CLIENT_ID } from "../../shared/constants/msa";
 
 // The app ships with its public client ID baked in (see shared/constants/msa.ts), so
 // sign-in works out of the box in packaged builds. The env var is kept purely as an
 // override for development / alternate registrations.
-const CLIENT_ID = process.env.NOXARA_MSA_CLIENT_ID ?? MSA_CLIENT_ID;
+// security/environment.ts removes the override from installed builds.
+const CLIENT_ID = process.env.NOXARA_MSA_CLIENT_ID ?? process.env.YUZEI_MSA_CLIENT_ID ?? MSA_CLIENT_ID;
 const DEVICE_CODE_URL =
   "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode";
 const TOKEN_URL = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
@@ -40,7 +41,7 @@ const AUTH_TIMEOUT_MS = 15_000;
 // An explicit Accept-Language also keeps Akamai from rejecting the request as
 // non-browser traffic, which has caused flaky 403s on login_with_xbox.
 const COMMON_HEADERS = {
-  "User-Agent": "NoxaraLauncher/0.1 (+https://noxara.dev)",
+  "User-Agent": NOXARA_USER_AGENT,
   "Accept-Language": "en-US,en;q=0.9",
 };
 
@@ -121,7 +122,7 @@ function assertConfigured(): void {
   if (!CLIENT_ID) {
     throw new Error(
       "Microsoft sign-in is not configured: set NOXARA_MSA_CLIENT_ID to a real Azure AD " +
-        "public client application ID registered by Noxara Labs before enabling this feature."
+        "public client application ID registered for Noxara Launcher before enabling this feature."
     );
   }
 }
@@ -153,19 +154,38 @@ const resp = await fetchWithTimeout(DEVICE_CODE_URL, {
   };
 }
 
+function waitOrCancel(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason);
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", stop);
+      resolve();
+    }, ms);
+    const stop = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    signal?.addEventListener("abort", stop, { once: true });
+  });
+}
+
 /** Polls the token endpoint until the user completes sign-in in their browser. */
 export async function pollForToken(
   deviceCode: string,
   intervalSeconds: number,
-  expiresInSeconds: number
+  expiresInSeconds: number,
+  signal?: AbortSignal
 ): Promise<{ accessToken: string; refreshToken: string }> {
   assertConfigured();
   const deadline = Date.now() + expiresInSeconds * 1000;
+  let interval = Math.max(1, intervalSeconds);
 
   while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, intervalSeconds * 1000));
+    await waitOrCancel(interval * 1000, signal);
 
-    const resp = await fetchWithTimeout(TOKEN_URL, {
+    let resp: Response;
+    try {
+      resp = await fetchWithTimeout(TOKEN_URL, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded", ...COMMON_HEADERS },
       body: new URLSearchParams({
@@ -173,7 +193,12 @@ export async function pollForToken(
         client_id: CLIENT_ID,
         device_code: deviceCode,
       }),
-    }, AUTH_TIMEOUT_MS);
+      }, AUTH_TIMEOUT_MS, signal);
+    } catch (err) {
+      // The internet dropping for a moment must not end the sign-in.
+      if (signal?.aborted || (err as { code?: string }).code === "blocked") throw err;
+      continue;
+    }
     const data = (await resp.json()) as {
       access_token?: string;
       refresh_token?: string;
@@ -183,6 +208,12 @@ export async function pollForToken(
     if (resp.ok && data.access_token && data.refresh_token) {
       return { accessToken: data.access_token, refreshToken: data.refresh_token };
     }
+    if (data.error === "slow_down") {
+      interval += 5; // Microsoft asks for a longer wait, the sign-in itself is fine
+      continue;
+    }
+    if (data.error === "authorization_declined") throw new Error("The sign-in was declined.");
+    if (data.error === "expired_token") break;
     if (data.error && data.error !== "authorization_pending") {
       throw new Error(`Microsoft sign-in failed: ${data.error}`);
     }

@@ -36,25 +36,46 @@ pub struct NeoForgeVersion {
 /// forge.rs).
 async fn fetch_maven_versions(client: &reqwest::Client, artifact_path: &str) -> Result<Vec<String>> {
     let metadata_url = format!("{MAVEN_BASE}/{artifact_path}/maven-metadata.xml");
-    let xml = client
-        .get(&metadata_url)
-        .timeout(Duration::from_secs(30))
-        .send()
-        .await
-        .with_context(|| format!("failed to reach NeoForge's Maven metadata ({artifact_path})"))?
-        .error_for_status()
-        .context("NeoForge's Maven metadata endpoint returned an error")?
-        .text()
-        .await
-        .context("failed to read NeoForge's Maven metadata")?;
-
-    let mut versions: Vec<String> = Vec::new();
-    for chunk in xml.split("<version>").skip(1) {
-        if let Some(end) = chunk.find("</version>") {
-            versions.push(chunk[..end].trim().to_string());
+    // NeoForge's Maven sits behind a CDN; individual edges occasionally accept the
+    // connection and then stall. A short retry loop with backoff turns that transient
+    // failure into a normal, slow success instead of an empty loader list.
+    const ATTEMPTS: u32 = 4;
+    let mut last_error: Option<anyhow::Error> = None;
+    for attempt in 0..ATTEMPTS {
+        let result: Result<Vec<String>> = async {
+            let xml = client
+                .get(&metadata_url)
+                .timeout(Duration::from_secs(45))
+                .send()
+                .await?
+                .error_for_status()
+                .context("NeoForge's Maven metadata endpoint returned an error")?
+                .text()
+                .await
+                .context("failed to read NeoForge's Maven metadata")?;
+            let versions: Vec<String> = xml
+                .split("<version>")
+                .skip(1)
+                .filter_map(|chunk| chunk.find("</version>").map(|end| chunk[..end].trim().to_string()))
+                .collect();
+            if versions.is_empty() {
+                bail!("NeoForge's Maven metadata contained no versions");
+            }
+            Ok(versions)
+        }
+        .await;
+        match result {
+            Ok(versions) => return Ok(versions),
+            Err(error) => {
+                last_error = Some(error);
+                if attempt + 1 < ATTEMPTS {
+                    tokio::time::sleep(Duration::from_millis(1_000 * u64::from(attempt + 1))).await;
+                }
+            }
         }
     }
-    Ok(versions)
+    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("failed to reach NeoForge's Maven metadata ({artifact_path})")))
+        .with_context(|| format!("failed to reach NeoForge's Maven metadata ({artifact_path})"))
 }
 
 /// Maps a Minecraft version id to the NeoForge version *prefix* used in the
@@ -69,7 +90,16 @@ fn version_prefix_for_mc(mc_version: &str) -> Option<String> {
     let major = parts.first()?;
     // "1.21" was published without a ".0" patch, but NeoForge versions use "21.0.x".
     let minor = parts.get(1).copied().unwrap_or("0");
-    if major.is_empty() || minor.is_empty() {
+    if parts.len() > 2
+        || !major.bytes().all(|b| b.is_ascii_digit())
+        || !minor.bytes().all(|b| b.is_ascii_digit())
+        || major.is_empty() || minor.is_empty()
+    {
+        return None;
+    }
+    let major_number = major.parse::<u32>().ok()?;
+    let minor_number = minor.parse::<u32>().ok()?;
+    if major_number < 20 || (major_number == 20 && minor_number < 2) {
         return None;
     }
     Some(format!("{major}.{minor}."))
@@ -191,4 +221,20 @@ pub async fn install(
         "NeoForge",
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_mapping_keeps_release_boundaries() {
+        assert_eq!(version_prefix_for_mc("1.20.1").as_deref(), Some("1.20.1-"));
+        assert_eq!(version_prefix_for_mc("1.20.4").as_deref(), Some("20.4."));
+        assert_eq!(version_prefix_for_mc("1.21").as_deref(), Some("21.0."));
+        assert_eq!(version_prefix_for_mc("1.21.1").as_deref(), Some("21.1."));
+        for unsupported in ["1.21.1.2", "1.21.x", "1.21-pre1", "24w14a", "1.19.4", "1.20"] {
+            assert_eq!(version_prefix_for_mc(unsupported), None, "{unsupported}");
+        }
+    }
 }

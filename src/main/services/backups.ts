@@ -12,12 +12,17 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { coreBridge } from "./core-bridge";
-import { rootDir, instancesDir, assertWithin } from "../filesystem/paths";
+import { rootDir, assertWithin } from "../filesystem/paths";
 import { getInstanceDirById, listInstances } from "./instances";
 import { listRunningInstances } from "./launch";
 import { getDb } from "./database";
+import { logger } from "./logger";
 import { startActivity, progressActivity, succeedActivity, failActivity } from "./activity";
 import type { BackupRecord } from "../../shared/types/ipc";
+import { migrateInstanceMetadata } from "../filesystem/brand-migration";
+
+/** Big worlds take a while to pack and unpack. */
+const ARCHIVE_TIMEOUT_MS = 60 * 60 * 1000;
 
 export function backupsDir(): string {
   const dir = path.join(rootDir(), ".noxara", "backups");
@@ -88,7 +93,7 @@ export async function createBackup(instanceId: string, label: string): Promise<B
 
   try {
     progressActivity(activityId, {}, "exporting", { description: "Compressing instance files" });
-    await coreBridge.call("backup.create", { zipPath, sourceDir: instanceDir }, 180_000);
+    await coreBridge.call("backup.create", { zipPath, sourceDir: instanceDir }, ARCHIVE_TIMEOUT_MS);
 
     const sizeBytes = fs.statSync(zipPath).size;
     const db = getDb();
@@ -101,6 +106,7 @@ export async function createBackup(instanceId: string, label: string): Promise<B
     succeedActivity(activityId, { description: "Backup created" });
     return rowToRecord(row);
   } catch (err) {
+    fs.rmSync(zipPath, { force: true }); // no half-written backup
     failActivity(activityId, err instanceof Error ? err.message : "Backup failed");
     throw err;
   }
@@ -119,8 +125,13 @@ export async function restoreBackup(backupId: string): Promise<void> {
     throw new Error("Stop the instance before restoring a backup");
   }
 
-  // Defensive: only ever touch the instance folder beneath the instances root.
-  const instanceDir = assertWithin(instancesDir(), path.basename(getInstanceDirById(instance.id)));
+  // Use the folder this instance was created in. The "Game directory" setting only
+  // applies to new instances, so it can point somewhere else by now.
+  const instanceDir = path.resolve(getInstanceDirById(instance.id));
+  const parentDir = path.dirname(instanceDir);
+  if (parentDir === instanceDir || !fs.existsSync(instanceDir)) {
+    throw new Error("The instance folder is missing from disk");
+  }
   const staging = path.join(rootDir(), ".noxara", "restore", randomUUID());
   fs.mkdirSync(staging, { recursive: true });
 
@@ -135,23 +146,30 @@ export async function restoreBackup(backupId: string): Promise<void> {
 
   try {
     progressActivity(activityId, {}, "importing", { description: "Extracting backup archive" });
-    await coreBridge.call("modpack.extract", { zipPath: backup.path, destDir: staging }, 180_000);
+    await coreBridge.call("modpack.extract", { zipPath: backup.path, destDir: staging, ownBackup: true }, ARCHIVE_TIMEOUT_MS);
+    migrateInstanceMetadata(staging);
 
     progressActivity(activityId, {}, "importing", { description: "Replacing instance files" });
 
     // Swap: move the current folder aside (same volume — safe rename), copy the
     // staged snapshot in, then drop the old one. On failure the original is restored.
-    const oldDir = path.join(instancesDir(), `.${instance.id}-restore-${randomUUID().slice(0, 8)}`);
+    const oldDir = path.join(parentDir, `.${instance.id}-restore-${randomUUID().slice(0, 8)}`);
     fs.renameSync(instanceDir, oldDir);
     try {
       fs.cpSync(staging, instanceDir, { recursive: true });
-      fs.rmSync(oldDir, { recursive: true, force: true });
-      fs.rmSync(staging, { recursive: true, force: true });
     } catch (err) {
-      if (fs.existsSync(oldDir) && !fs.existsSync(instanceDir)) {
-        fs.renameSync(oldDir, instanceDir);
-      }
+      // Remove the half-copied folder first, otherwise the original cannot go back.
+      fs.rmSync(instanceDir, { recursive: true, force: true });
+      fs.renameSync(oldDir, instanceDir);
       throw err;
+    }
+    // The restore worked. A locked leftover file must not report it as failed.
+    for (const leftover of [oldDir, staging]) {
+      try {
+        fs.rmSync(leftover, { recursive: true, force: true });
+      } catch {
+        logger.warn("[backups] could not remove a temporary folder", { folder: path.basename(leftover) });
+      }
     }
 
     succeedActivity(activityId, { description: "Backup restored" });
@@ -159,6 +177,17 @@ export async function restoreBackup(backupId: string): Promise<void> {
     if (fs.existsSync(staging)) fs.rmSync(staging, { recursive: true, force: true });
     failActivity(activityId, err instanceof Error ? err.message : "Restore failed");
     throw err;
+  }
+}
+
+/** Deletes the zip files of an instance that is being deleted. Its rows go with it. */
+export function deleteBackupFiles(instanceId: string): void {
+  for (const backup of listBackups(instanceId)) {
+    try {
+      fs.rmSync(assertWithin(backupsDir(), path.basename(backup.path)), { force: true });
+    } catch {
+      logger.warn("[backups] could not delete a backup file", { label: backup.label });
+    }
   }
 }
 

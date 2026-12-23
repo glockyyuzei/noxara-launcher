@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { shell } from "electron";
+import { app, shell } from "electron";
 import { getDb } from "./database";
-import { instanceDir, slugifyInstanceName } from "../filesystem/paths";
+import { instanceDir, instancesDir, rootDir, slugifyInstanceName } from "../filesystem/paths";
+import { blocked } from "../security/log";
 import { maxAllowedRamMb } from "../../shared/ram";
 import { startActivity, updateActivity, succeedActivity, failActivity } from "./activity";
 import type { CreateInstanceInput, InstanceRecord } from "../../shared/types/ipc";
@@ -28,6 +29,7 @@ interface InstanceRow {
   created_at: string;
   last_played_at: string | null;
   favorite: number;
+  launch_mode: InstanceRecord["launchMode"];
 }
 
 function rowToRecord(row: InstanceRow): InstanceRecord {
@@ -46,6 +48,7 @@ function rowToRecord(row: InstanceRow): InstanceRecord {
     createdAt: row.created_at,
     lastPlayedAt: row.last_played_at,
     favorite: Boolean(row.favorite),
+    launchMode: row.launch_mode === "client" ? "client" : "standard",
   };
 }
 
@@ -166,6 +169,7 @@ export async function createInstance(input: CreateInstanceInput): Promise<Instan
       created_at: now,
       last_played_at: null,
       favorite: 0,
+      launch_mode: "standard",
     };
 
     getDb()
@@ -206,6 +210,14 @@ export async function deleteInstance(id: string): Promise<void> {
   if (running.includes(id)) {
     throw new Error("Stop the instance before deleting it.");
   }
+  // The path comes from the database. Never let a wrong value delete something big.
+  const target = path.resolve(dir);
+  const keep = [rootDir(), instancesDir(), app.getPath("home"), app.getPath("appData"), path.parse(target).root];
+  if (keep.some((p) => path.resolve(p) === target || path.resolve(p).startsWith(target + path.sep))) {
+    throw blocked("blocked-path", "Refused to delete a folder that is not an instance folder");
+  }
+  const { deleteBackupFiles } = require("./backups") as typeof import("./backups");
+  deleteBackupFiles(id);
   getDb().prepare("DELETE FROM instances WHERE id = ?").run(id);
   // Only remove the directory after the DB row is gone, and only within the known
   // instances root — never a caller-supplied arbitrary path.
@@ -261,7 +273,9 @@ export async function duplicateInstance(id: string, newName: string): Promise<In
 
 export function openInstanceFolder(id: string): void {
   const dir = getInstanceDirById(id);
-  shell.openPath(dir);
+  // openPath would start a program if the path pointed to one.
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new Error("The instance folder is missing from disk.");
+  void shell.openPath(dir);
 }
 
 /** Editable per-instance settings. Only the fields the UI actually exposes today —
@@ -273,6 +287,7 @@ export interface UpdateInstanceInput {
   minRamMb?: number;
   maxRamMb?: number;
   favorite?: boolean;
+  launchMode?: InstanceRecord["launchMode"];
 }
 
 /** Applies a partial update to an instance's mutable settings and returns the fresh
@@ -295,13 +310,14 @@ export function updateInstance(id: string, patch: UpdateInstanceInput): Instance
   }
 
   db.prepare(
-    "UPDATE instances SET name = ?, java_path = ?, min_ram_mb = ?, max_ram_mb = ?, favorite = ? WHERE id = ?"
+    "UPDATE instances SET name = ?, java_path = ?, min_ram_mb = ?, max_ram_mb = ?, favorite = ?, launch_mode = ? WHERE id = ?"
   ).run(
     patch.name !== undefined ? patch.name.trim() : existing.name,
     patch.javaPath === undefined ? existing.java_path : patch.javaPath,
     minRamMb,
     maxRamMb,
     patch.favorite === undefined ? existing.favorite : (patch.favorite ? 1 : 0),
+    patch.launchMode ?? existing.launch_mode,
     id
   );
 

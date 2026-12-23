@@ -6,27 +6,39 @@
  * time) and tracked in the `content_items` SQLite table. Enable/disable renames the
  * file to a `.disabled` suffix so the game ignores it without deleting it.
  *
- * Modpacks are `.mrpack` archives from Modrinth: the archive is downloaded, extracted
- * with noxara-core's `modpack.extract` (path-traversal safe), its `overrides/`
- * contents are merged into the instance directory, and every client-supported mod
- * listed in the pack's manifest is installed into the instance's `mods` folder and
- * recorded in the existing `mods` table with source='modpack' so it shows up (and can
- * be uninstalled) alongside normally-installed mods. Uninstalling a modpack removes
- * exactly the files it installed — verified by sha1 so user changes are never deleted.
+ * Modpacks are archives. They are extracted by noxara-core (which refuses paths that
+ * leave the folder), the files on their list are downloaded and checked, and everything is
+ * moved into the instance in one step (see pack-files.ts). Their mods are saved in the
+ * `mods` table with source='modpack'. Uninstalling removes only files that still have the
+ * hash they were installed with, so the user's changes stay.
  */
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { getDb } from "./database";
 import { getInstanceDirById, listInstances, createInstance, deleteInstance } from "./instances";
-import { assertWithin, rootDir } from "../filesystem/paths";
+import { assertWithin, rootDir, safeRelativePath } from "../filesystem/paths";
 import { registerDownload, unregisterDownload, signalFor } from "./download-control";
 import { startActivity, updateActivity, progressActivity, succeedActivity, failActivity } from "./activity";
-import { fetchWithTimeout } from "./http";
+import { downloadFile } from "./download-file";
+import {
+  forEachLimited,
+  isLauncherFolder,
+  putInPlace,
+  recordedFiles,
+  relativeTree,
+  stage,
+  stageFolder,
+  untouchedFiles,
+  type StagedFile,
+  type StagedFiles,
+} from "./pack-files";
+import { CURSEFORGE_HOSTS, MODRINTH_FILE_HOSTS, PACK_HOSTS, PACK_REDIRECT_HOSTS, checkUrl } from "../security/hosts";
+import { blocked } from "../security/log";
 import { createProgressCoalescer } from "./coalesce";
 import { coreBridge } from "./core-bridge";
+import { loaderFromCurseForgeId, packRootFor, titleFromName } from "./modpack-detect";
 import * as modrinth from "./modrinth";
 import type {
   ContentCategory,
@@ -34,8 +46,10 @@ import type {
   InstalledContent,
   ModLoader,
   ModpackImportInput,
+  ModpackProbe,
   ModpackUpdateInfo,
   ModrinthVersion,
+  ModrinthVersionFile,
 } from "../../shared/types/ipc";
 
 /** Emits "progress" / "complete" for the IPC layer to forward to the renderer. */
@@ -65,10 +79,10 @@ function modpackStagingDir(instanceDir: string): string {
   return dir;
 }
 
-/** Hard ceiling for a single content file download attempt (respects the shared
- * download timeout setting would be nicer, but these helpers don't read settings;
- * the Rust batch downloads read the setting separately). */
-const DOWNLOAD_TIMEOUT_MS = 120_000;
+/** Big packs take a while on a slow disk. */
+const EXTRACT_TIMEOUT_MS = 30 * 60 * 1000;
+
+const PACK_DOWNLOADS_AT_ONCE = 4;
 
 function dirForCategory(instanceId: string, category: ContentCategory): string {
   const instanceDir = getInstanceDirById(instanceId);
@@ -81,7 +95,7 @@ function dirForCategory(instanceId: string, category: ContentCategory): string {
 function rowToRecord(row: ContentRow): InstalledContent {
   const dir = dirForCategory(row.instance_id, row.category);
   const fileExists = row.category === "modpack"
-    ? fs.existsSync(path.join(modpackStagingDir(getInstanceDirById(row.instance_id)), `${row.id}.mrpack`))
+    ? !row.filename || fs.existsSync(path.join(modpackStagingDir(getInstanceDirById(row.instance_id)), row.filename))
     : fs.existsSync(path.join(dir, row.filename));
   return {
     id: row.id,
@@ -115,97 +129,105 @@ function instanceLoaderAndVersion(instanceId: string): { loader: ModLoader | nul
   return { loader, gameVersion: instance.minecraftVersion };
 }
 
-function sha1Of(filePath: string): string {
-  const hash = createHash("sha1");
-  hash.update(fs.readFileSync(filePath));
-  return hash.digest("hex");
-}
-
 async function downloadWithProgress(
-  url: string,
+  file: ModrinthVersionFile,
   destPath: string,
   taskId: string,
   name: string,
   category: ContentCategory,
   instanceId: string
-): Promise<void> {
-  // When the user hits Cancel on the Downloads page this signal aborts mid-stream.
-  // The fetch also gets a hard timeout so a stalled server can't hang the install.
-  const res = await fetchWithTimeout(url, { signal: signalFor(taskId) }, DOWNLOAD_TIMEOUT_MS);
-  if (!res.ok || !res.body) {
-    throw new Error(`Download failed (${res.status}): ${res.statusText}`);
-  }
-  const totalBytes = Number(res.headers.get("content-length") ?? 0);
-  const reader = res.body.getReader();
-  const tmpPath = `${destPath}.part`;
-  const fileHandle = fs.createWriteStream(tmpPath);
+): Promise<string> {
   // Coalesce per-chunk progress so a fast stream can't flood the IPC channel and
   // renderer (keeps the activity overlay smooth at ~13 updates/sec).
-  const progress = createProgressCoalescer((bytesDownloaded, latestTotal) => {
-    contentDownloadEvents.emit("progress", {
-      taskId,
-      name,
-      category,
-      instanceId,
-      bytesDownloaded,
-      totalBytes: latestTotal,
-    });
-    // Feed real byte deltas into the global activity manager (the activity owns
-    // the same taskId) so the overlay shows actual bytes + rate + ETA.
+  const progress = createProgressCoalescer((bytesDownloaded, totalBytes) => {
+    contentDownloadEvents.emit("progress", { taskId, name, category, instanceId, bytesDownloaded, totalBytes });
+    // The activity has the same taskId, so the overlay shows real bytes, rate and ETA.
     progressActivity(taskId, {
       currentBytes: bytesDownloaded,
-      totalBytes: latestTotal,
-      progress: latestTotal > 0 ? Math.min(1, bytesDownloaded / latestTotal) : undefined,
+      totalBytes,
+      progress: totalBytes > 0 ? Math.min(1, bytesDownloaded / totalBytes) : undefined,
     });
   });
+  const { sha1 } = await downloadFile({
+    url: file.url,
+    dest: destPath,
+    hosts: MODRINTH_FILE_HOSTS,
+    hashes: file,
+    requireHash: true,
+    size: file.size,
+    label: file.filename,
+    // Cancel on the Downloads page aborts this signal.
+    signal: signalFor(taskId),
+    onProgress: (bytes, total) => progress.push(bytes, total),
+  });
+  progress.flush();
+  return sha1;
+}
 
-  let bytesDownloaded = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) {
-        await new Promise<void>((resolve, reject) => {
-          fileHandle.write(Buffer.from(value), (err) => (err ? reject(err) : resolve()));
-        });
-        bytesDownloaded += value.byteLength;
-        progress.push(bytesDownloaded, totalBytes);
-      }
-    }
-    progress.flush();
-    await new Promise<void>((resolve, reject) =>
-      fileHandle.close((err) => (err ? reject(err) : resolve()))
-    );
-    fs.renameSync(tmpPath, destPath);
-  } catch (err) {
-    await reader.cancel().catch(() => {});
-    fileHandle.close();
-    fs.rmSync(tmpPath, { force: true });
-    throw err;
+/** Lists the pack's mods with the others, so they show up on the Mods tab. */
+function insertPackMods(
+  instanceId: string,
+  staged: StagedFile[],
+  info: { version: string; sourceId: string; gameVersion: string; loader: string | null }
+): void {
+  const insert = getDb().prepare(
+    `INSERT INTO mods (id, instance_id, name, version, source, source_id, source_version_id, filename, enabled, sha1, game_version, loader)
+     VALUES (?, ?, ?, ?, 'modpack', ?, NULL, ?, 1, ?, ?, ?)`
+  );
+  for (const file of staged) {
+    if (!/^mods\/[^/]+\.(jar|zip)$/i.test(file.path)) continue;
+    const filename = path.basename(file.path);
+    const name = filename.replace(/\.(jar|zip)$/i, "") || "pack mod";
+    insert.run(randomUUID(), instanceId, name, info.version, info.sourceId, filename, file.sha1, info.gameVersion, info.loader);
   }
 }
 
-/** Installs a single downloaded mod file from a modpack into the instance's mods dir
- * and records it in the `mods` table so it's tracked like any installed mod. */
-
-async function downloadPackFile(url: string, destPath: string, sha1: string | null): Promise<void> {
-  fs.mkdirSync(path.dirname(destPath), { recursive: true });
-  // Modpack archives can be large; a stalled server must not hang the install.
-  const res = await fetchWithTimeout(url, {}, DOWNLOAD_TIMEOUT_MS);
-  if (!res.ok) {
-    throw new Error(`Download failed (${res.status}): ${res.statusText}`);
+/** Mod rows are matched by filename, local packs have no project id to match on. */
+function deletePackMods(instanceId: string, row: ContentRow): void {
+  const remove = getDb().prepare("DELETE FROM mods WHERE instance_id = ? AND source = 'modpack' AND filename = ?");
+  for (const file of recordedFiles(row.manifest)) {
+    if (file.path.startsWith("mods/")) remove.run(instanceId, path.basename(file.path));
   }
-  const buf = Buffer.from(await res.arrayBuffer());
-  if (sha1 && sha1OfTmp(buf) !== sha1.toLowerCase()) {
-    throw new Error("Downloaded modpack file failed checksum verification.");
-  }
-  fs.writeFileSync(destPath, buf);
 }
 
-function sha1OfTmp(buf: Buffer): string {
-  const hash = createHash("sha1");
-  hash.update(buf);
-  return hash.digest("hex");
+function saveContentRow(row: ContentRow): void {
+  getDb()
+    .prepare(
+      `INSERT INTO content_items
+        (id, instance_id, category, name, version, source, source_id, source_version_id,
+         filename, enabled, sha1, game_version, loader, manifest)
+       VALUES (@id, @instance_id, @category, @name, @version, @source, @source_id, @source_version_id,
+               @filename, @enabled, @sha1, @game_version, @loader, @manifest)
+       ON CONFLICT(id) DO UPDATE SET
+         name = @name, version = @version, source = @source, source_id = @source_id,
+         source_version_id = @source_version_id, filename = @filename, enabled = @enabled,
+         sha1 = @sha1, game_version = @game_version, loader = @loader, manifest = @manifest`
+    )
+    .run(row);
+}
+
+/** Last step of every pack install: files, mod rows and the pack's own row together. */
+function finishPack(row: Omit<ContentRow, "manifest">, staged: StagedFiles, old?: ContentRow): InstalledContent {
+  const instanceDir = getInstanceDirById(row.instance_id);
+  const files = [...staged.values()];
+  const full: ContentRow = {
+    ...row,
+    manifest: JSON.stringify({ files: files.map(({ path: rel, sha1, size }) => ({ path: rel, sha1, size })) }),
+  };
+  const oldFiles = old ? untouchedFiles(instanceDir, recordedFiles(old.manifest)) : [];
+  putInPlace(instanceDir, modpackStagingDir(instanceDir), files, oldFiles, () =>
+    getDb().transaction(() => {
+      if (old) deletePackMods(row.instance_id, old);
+      insertPackMods(row.instance_id, files, {
+        version: row.version,
+        sourceId: row.source_id ?? row.id,
+        gameVersion: row.game_version ?? "",
+        loader: row.loader,
+      });
+      saveContentRow(full);
+    })()
+  );
+  return rowToRecord(full);
 }
 
 async function installModpack(instanceId: string, version: ModrinthVersion): Promise<InstalledContent> {
@@ -256,7 +278,7 @@ async function installModpackCore(
     status: "downloading",
   });
   try {
-    await downloadWithProgress(file.url, mrpackPath, taskId, version.name, "modpack", instanceId);
+    await downloadWithProgress(file, mrpackPath, taskId, version.name, "modpack", instanceId);
     progressActivity(taskId, {}, "installing", { description: "Installing modpack contents" });
     const result = await installMrpackContents(instanceId, mrpackPath, {
       contentId,
@@ -301,165 +323,108 @@ interface MrpackInstallOptions {
   };
 }
 
-/** Installs a .mrpack archive that is already on disk: extracts it (path-traversal
- * safe via noxara-core), merges `overrides/` into the instance, downloads every
- * client-supported mod listed in the manifest, and records the pack in `content_items`
- * (upserting by source_id so reinstalling/updating a pack replaces its old files). */
+interface MrpackIndex {
+  name?: unknown;
+  files?: Array<{
+    path?: unknown;
+    hashes?: { sha1?: string; sha512?: string };
+    downloads?: unknown[];
+    fileSize?: number;
+    env?: { client?: string };
+  }>;
+}
+
+/** Installs a .mrpack that is already on disk: extracts it, downloads the files its list
+ * names, then moves everything into the instance in one go. A pack with the same
+ * source_id is replaced. */
 async function installMrpackContents(
   instanceId: string,
   mrpackPath: string,
   opts: MrpackInstallOptions
 ): Promise<InstalledContent> {
-  const instanceDir = getInstanceDirById(instanceId);
-  const staging = modpackStagingDir(instanceDir);
+  const staging = modpackStagingDir(getInstanceDirById(instanceId));
   const extractDir = path.join(staging, `${opts.contentId}.extracted`);
-  const createdModIds: string[] = [];
-  const createdModPaths: string[] = [];
-  let contentId = opts.contentId;
+  const filesDir = path.join(staging, `${opts.contentId}.files`);
 
   try {
-    await coreBridge.call<{ entries: string[] }>(
-      "modpack.extract",
-      { zipPath: mrpackPath, destDir: extractDir },
-      120_000
-    );
+    await coreBridge.call("modpack.extract", { zipPath: mrpackPath, destDir: extractDir }, EXTRACT_TIMEOUT_MS);
+    const manifest = readJsonFile<MrpackIndex>(path.join(extractDir, "modrinth.index.json"));
+    if (!manifest) throw new Error("This .mrpack is missing its modrinth.index.json manifest.");
 
-    const indexPath = path.join(extractDir, "modrinth.index.json");
-    if (!fs.existsSync(indexPath)) {
-      throw new Error("This .mrpack is missing its modrinth.index.json manifest.");
-    }
-    const manifest = JSON.parse(fs.readFileSync(indexPath, "utf-8")) as {
-      name?: string;
-      versionId?: string;
-      dependencies?: Record<string, { version_id?: string; project_id?: string }>;
-      files: Array<{
-        path: string;
-        hashes?: { sha1?: string };
-        downloads?: string[];
-        fileSize?: number;
-        env?: { client?: string; server?: string };
-      }>;
-    };
+    const staged: StagedFiles = new Map();
+    stageFolder(staged, path.join(extractDir, "overrides"));
+    stageFolder(staged, path.join(extractDir, "client-overrides"));
 
-    // Merge `overrides/` into the instance directory (configs, resource packs, saves…).
-    const overridesDir = path.join(extractDir, "overrides");
-    if (fs.existsSync(overridesDir)) {
-      copyDirInto(overridesDir, instanceDir, (rel) => ["mods"].includes(rel.split("/")[0]));
-    }
-
-    const db = getDb();
-
-    // Updating/reinstalling a pack that's already present (same source_id) must first
-    // remove its tracked files so an update never leaves stale mods or overrides behind.
-    if (opts.meta.sourceId) {
-      const existing = db
-        .prepare("SELECT * FROM content_items WHERE instance_id = ? AND category = 'modpack' AND source_id = ?")
-        .get(instanceId, opts.meta.sourceId) as ContentRow | undefined;
-      if (existing) {
-        uninstallModpack(instanceId, existing);
-        contentId = existing.id;
-        const wanted = path.join(staging, `${contentId}.mrpack`);
-        if (path.resolve(mrpackPath) !== path.resolve(wanted)) {
-          fs.renameSync(mrpackPath, wanted);
+    // Check the whole list first, so a bad pack is refused before anything is downloaded.
+    const wanted = (Array.isArray(manifest.files) ? manifest.files : [])
+      .filter((entry) => entry?.env?.client !== "unsupported")
+      .map((entry) => {
+        const rel = safeRelativePath(entry?.path);
+        if (!rel || isLauncherFolder(rel)) {
+          throw blocked("blocked-path", `The pack "${opts.meta.packName}" lists a file outside the instance folder`);
         }
-        mrpackPath = wanted;
-      }
-    }
+        const url = entry.downloads?.[0];
+        if (typeof url !== "string") throw new Error(`The pack has no download for ${path.basename(rel)}.`);
+        checkUrl(url, PACK_HOSTS);
+        return { rel, url, hashes: entry.hashes, size: Number(entry.fileSize) || undefined };
+      });
 
-    const installedFiles: Array<{ path: string; sha1: string | null; size: number }> = [];
-
-    for (const entry of manifest.files ?? []) {
-      const clientEnv = entry.env?.client;
-      if (clientEnv === "unsupported") continue;
-      const relPath = entry.path.replace(/\\/g, "/");
-      if (!relPath.startsWith("mods/")) continue;
-
-      const fileName = path.basename(relPath);
-      const safeFilename = path.basename(fileName);
-      const destPath = assertWithin(path.join(instanceDir, "mods"), safeFilename);
-      const url = entry.downloads?.[0];
-      if (!url) continue;
-
-      await downloadPackFile(url, destPath, entry.hashes?.sha1 ?? null);
-      const actualSha1 = sha1Of(destPath);
-      installedFiles.push({ path: relPath, sha1: actualSha1, size: entry.fileSize ?? 0 });
-
-      const modId = randomUUID();
-      createdModIds.push(modId);
-      createdModPaths.push(destPath);
-      db.prepare(
-        `INSERT INTO mods (id, instance_id, name, version, source, source_id, source_version_id, filename, enabled, sha1, game_version, loader)
-         VALUES (?, ?, ?, ?, 'modpack', ?, ?, ?, 1, ?, ?, ?)`
-      ).run(
-        modId,
-        instanceId,
-        entry.path.split("/").pop()?.replace(/\.(jar|zip)$/i, "") || "pack mod",
-        opts.meta.versionNumber,
-        opts.meta.sourceId,
-        // The mrpack index lists each file by path/hash only — there is no Modrinth
-        // version id to record, so leave it null rather than stuffing a SHA-1 into a
-        // column the update/repair logic reads as a version id.
-        null,
-        safeFilename,
-        actualSha1,
-        opts.gameVersion,
-        opts.loader
+    let done = 0;
+    await forEachLimited(wanted, PACK_DOWNLOADS_AT_ONCE, async ({ rel, url, hashes, size }) => {
+      const from = assertWithin(filesDir, rel);
+      const saved = await downloadFile({
+        url,
+        dest: from,
+        hosts: PACK_HOSTS,
+        redirectHosts: PACK_REDIRECT_HOSTS,
+        hashes,
+        requireHash: true,
+        size,
+        label: path.basename(rel),
+        signal: signalFor(opts.meta.taskId),
+      });
+      stage(staged, { path: rel, from, sha1: saved.sha1, size: saved.size });
+      done += 1;
+      progressActivity(
+        opts.meta.taskId,
+        { completedFiles: done, totalFiles: wanted.length, progress: done / wanted.length, currentFile: path.basename(rel) },
+        "installing"
       );
+    });
+
+    const existing = opts.meta.sourceId
+      ? (getDb()
+          .prepare("SELECT * FROM content_items WHERE instance_id = ? AND category = 'modpack' AND source_id = ?")
+          .get(instanceId, opts.meta.sourceId) as ContentRow | undefined)
+      : undefined;
+    const filename = path.basename(mrpackPath);
+    const result = finishPack(
+      {
+        id: existing?.id ?? opts.contentId,
+        instance_id: instanceId,
+        category: "modpack",
+        name: (typeof manifest.name === "string" && manifest.name.trim().slice(0, 100)) || opts.meta.packName,
+        version: opts.meta.versionNumber,
+        source: opts.meta.source,
+        source_id: opts.meta.sourceId,
+        source_version_id: opts.meta.sourceVersionId,
+        filename,
+        enabled: 1,
+        sha1: null,
+        game_version: opts.gameVersion,
+        loader: opts.loader,
+      },
+      staged,
+      existing
+    );
+    // The new .mrpack stays so `fileExists` is right. The replaced version's can go.
+    if (existing?.filename && existing.filename !== filename) {
+      fs.rmSync(assertWithin(staging, path.basename(existing.filename)), { force: true });
     }
-
-    const packName = manifest.name || opts.meta.packName;
-    const row: ContentRow = {
-      id: contentId,
-      instance_id: instanceId,
-      category: "modpack",
-      name: packName,
-      version: opts.meta.versionNumber,
-      source: opts.meta.source,
-      source_id: opts.meta.sourceId,
-      source_version_id: opts.meta.sourceVersionId,
-      filename: path.basename(mrpackPath),
-      enabled: 1,
-      sha1: null,
-      game_version: opts.gameVersion,
-      loader: opts.loader,
-      manifest: JSON.stringify({ files: installedFiles, overrides: relativeTree(overridesDir) }),
-    };
-
-    db.prepare(
-      `INSERT INTO content_items
-        (id, instance_id, category, name, version, source, source_id, source_version_id,
-         filename, enabled, sha1, game_version, loader, manifest)
-       VALUES (@id, @instance_id, @category, @name, @version, @source, @source_id, @source_version_id,
-               @filename, @enabled, @sha1, @game_version, @loader, @manifest)
-       ON CONFLICT(id) DO UPDATE SET
-         name = @name, version = @version, source = @source, source_id = @source_id,
-         source_version_id = @source_version_id, filename = @filename, enabled = @enabled,
-         sha1 = @sha1, game_version = @game_version, loader = @loader, manifest = @manifest`
-    ).run(row);
-
-    // Keep the mrpack around so `fileExists` stays accurate; the extracted tree is temporary.
+    return result;
+  } finally {
     fs.rmSync(extractDir, { recursive: true, force: true });
-
-    return rowToRecord(row);
-  } catch (err) {
-    fs.rmSync(extractDir, { recursive: true, force: true });
-    // Remove any mod rows we created before failing (never rows from an earlier run).
-    if (createdModIds.length > 0) {
-      const db = getDb();
-      for (const modId of createdModIds) {
-        db.prepare("DELETE FROM mods WHERE id = ? AND source = 'modpack'").run(modId);
-      }
-    }
-    // Also remove the .jar files we already downloaded into the instance's mods folder —
-    // leaving them behind would let the game load mods the pack install never completed.
-    for (const filePath of createdModPaths) {
-      try {
-        fs.rmSync(filePath, { force: true });
-      } catch {
-        // Best-effort cleanup — never mask the original failure.
-      }
-    }
-    throw err;
+    fs.rmSync(filesDir, { recursive: true, force: true });
   }
 }
 
@@ -536,124 +501,397 @@ function loaderFromDependencies(deps: Record<string, string>): {
   return { loader: "vanilla", loaderVersion: null };
 }
 
-/**
- * Imports a .mrpack file picked from disk: reads its manifest to learn the Minecraft
- * version + loader, creates a brand-new instance, then installs the pack into it the
- * same way an online Modrinth modpack install does. The source file is copied into the
- * instance's staging area so uninstalling the pack later removes exactly its files.
- */
-export async function importModpackFromFile(
-  mrpackPath: string,
-  input: ModpackImportInput
-): Promise<InstanceRecord> {
-  if (!fs.existsSync(mrpackPath) || !mrpackPath.toLowerCase().endsWith(".mrpack")) {
-    throw new Error("Please choose a valid .mrpack file.");
+/** The CurseForge website download endpoint redirects to the real CDN file. It is the
+ * same public endpoint the website uses, so no API key is required. */
+function curseForgeDownloadUrl(projectId: number, fileId: number): string {
+  return `https://www.curseforge.com/api/v1/mods/${projectId}/files/${fileId}/download`;
+}
+
+interface CurseForgeManifest {
+  name?: string;
+  version?: string;
+  minecraft?: {
+    version?: string;
+    modLoaders?: Array<{ id?: string; primary?: boolean }>;
+  };
+  files?: Array<{ projectID?: number; fileID?: number; required?: boolean }>;
+  overrides?: string;
+}
+
+function readJsonFile<T>(file: string): T | null {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf-8")) as T;
+  } catch {
+    return null;
+  }
+}
+
+/** Finds a CurseForge manifest at the archive root or inside its single top folder. */
+function findCurseForgeManifest(root: string): { manifest: CurseForgeManifest; rootDir: string } | null {
+  const candidates = [root];
+  try {
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      if (entry.isDirectory()) candidates.push(path.join(root, entry.name));
+    }
+  } catch {
+    return null;
+  }
+  for (const dir of candidates) {
+    const manifestPath = path.join(dir, "manifest.json");
+    if (!fs.existsSync(manifestPath)) continue;
+    const manifest = readJsonFile<CurseForgeManifest>(manifestPath);
+    if (manifest?.minecraft?.version && Array.isArray(manifest.files)) {
+      return { manifest, rootDir: dir };
+    }
+  }
+  return null;
+}
+
+/** Resolves the loader + pinned build from a CurseForge `modLoaders` list. */
+function loaderFromCurseForge(
+  manifest: CurseForgeManifest,
+  minecraftVersion: string
+): { loader: InstanceRecord["loader"]; loaderVersion: string | null } {
+  const list = manifest.minecraft?.modLoaders ?? [];
+  const chosen = list.find((entry) => entry.primary) ?? list[0];
+  return loaderFromCurseForgeId(chosen?.id, minecraftVersion);
+}
+
+/** The real name is at the end of the address CurseForge redirected to. */
+function curseForgeFileName(address: string, projectId: number, fileId: number): string {
+  try {
+    const name = safeRelativePath(path.posix.basename(decodeURIComponent(new URL(address).pathname)));
+    if (name && !name.includes("/") && /\.(jar|zip)$/i.test(name)) return name;
+  } catch {
+    // fall through to the ids
+  }
+  return `${projectId}-${fileId}.jar`;
+}
+
+/** The `content_items` row shared by the local import formats. */
+function localPackRow(
+  instanceId: string,
+  opts: { contentId: string; gameVersion: string; loader: string | null },
+  name: string,
+  version: string
+): Omit<ContentRow, "manifest"> {
+  return {
+    id: opts.contentId,
+    instance_id: instanceId,
+    category: "modpack",
+    name: name.slice(0, 100),
+    version: version.slice(0, 60),
+    source: "local",
+    source_id: null,
+    source_version_id: null,
+    filename: "",
+    enabled: 1,
+    sha1: null,
+    game_version: opts.gameVersion,
+    loader: opts.loader,
+  };
+}
+
+/** Gets a local pack's files into the staging folder, from an archive or a folder. */
+async function unpackLocal(packPath: string, extractDir: string): Promise<void> {
+  if (fs.statSync(packPath).isDirectory()) {
+    fs.cpSync(packPath, extractDir, { recursive: true });
+  } else {
+    await coreBridge.call("modpack.extract", { zipPath: packPath, destDir: extractDir }, EXTRACT_TIMEOUT_MS);
+  }
+}
+
+/** Inspects a local file/folder and reports what kind of pack it contains. */
+export async function probeModpack(packPath: string): Promise<ModpackProbe> {
+  if (!fs.existsSync(packPath)) {
+    throw new Error("The selected modpack no longer exists.");
+  }
+  const stat = fs.statSync(packPath);
+  const suggestedName = titleFromName(path.basename(packPath));
+
+  if (stat.isDirectory()) {
+    const curseForge = findCurseForgeManifest(packPath);
+    if (curseForge) {
+      const minecraftVersion = curseForge.manifest.minecraft?.version ?? null;
+      const { loader, loaderVersion } = loaderFromCurseForge(curseForge.manifest, minecraftVersion ?? "");
+      const externalFileCount = (curseForge.manifest.files ?? []).filter((f) => f.required !== false).length;
+      return {
+        format: "curseforge",
+        suggestedName: curseForge.manifest.name?.trim() || suggestedName,
+        minecraftVersion,
+        loader,
+        loaderVersion,
+        externalFileCount,
+        needsMetadata: !minecraftVersion,
+        detail: `CurseForge pack · ${externalFileCount} file${externalFileCount === 1 ? "" : "s"}`,
+      };
+    }
+    return {
+      format: "raw",
+      suggestedName,
+      minecraftVersion: null,
+      loader: null,
+      loaderVersion: null,
+      externalFileCount: 0,
+      needsMetadata: true,
+      detail: "Folder pack — choose the Minecraft version and loader",
+    };
   }
 
-  const contentId = randomUUID();
-  const importTaskId = randomUUID();
-  const probeDir = path.join(rootDir(), ".noxara", "imports", contentId);
-  fs.mkdirSync(probeDir, { recursive: true });
+  if (!/\.(mrpack|zip)$/i.test(packPath)) {
+    throw new Error("Choose a .mrpack or .zip file, or a modpack folder.");
+  }
 
-  let manifest: {
-    name?: string;
-    versionId?: string;
-    dependencies?: Record<string, string>;
-    files?: Array<{ path: string }>;
-  };
+  const probeDir = path.join(rootDir(), ".noxara", "probes", randomUUID());
+  fs.mkdirSync(probeDir, { recursive: true });
   try {
-    await coreBridge.call<{ entries: string[] }>("modpack.extract", { zipPath: mrpackPath, destDir: probeDir }, 120_000);
-    const indexPath = path.join(probeDir, "modrinth.index.json");
-    if (!fs.existsSync(indexPath)) {
-      throw new Error("This .mrpack is missing its modrinth.index.json manifest.");
+    await coreBridge.call<{ entries: string[] }>(
+      "modpack.extract",
+      { zipPath: packPath, destDir: probeDir },
+      EXTRACT_TIMEOUT_MS
+    );
+
+    const index = readJsonFile<{
+      name?: string;
+      versionId?: string;
+      dependencies?: Record<string, string>;
+      files?: unknown[];
+    }>(path.join(probeDir, "modrinth.index.json"));
+    if (index) {
+      const dependencies = index.dependencies ?? {};
+      const { loader, loaderVersion } = loaderFromDependencies(dependencies);
+      const minecraftVersion = dependencies.minecraft ?? null;
+      return {
+        format: "modrinth",
+        suggestedName: index.name?.trim() || suggestedName,
+        minecraftVersion,
+        loader,
+        loaderVersion,
+        externalFileCount: index.files?.length ?? 0,
+        needsMetadata: !minecraftVersion,
+        detail: `Modrinth pack · ${index.files?.length ?? 0} file${(index.files?.length ?? 0) === 1 ? "" : "s"}`,
+      };
     }
-    manifest = JSON.parse(fs.readFileSync(indexPath, "utf-8"));
-  } catch (err) {
-    throw new Error(err instanceof Error ? err.message : "Couldn't read this modpack archive.");
+
+    const curseForge = findCurseForgeManifest(probeDir);
+    if (curseForge) {
+      const minecraftVersion = curseForge.manifest.minecraft?.version ?? null;
+      const { loader, loaderVersion } = loaderFromCurseForge(curseForge.manifest, minecraftVersion ?? "");
+      const externalFileCount = (curseForge.manifest.files ?? []).filter((f) => f.required !== false).length;
+      return {
+        format: "curseforge",
+        suggestedName: curseForge.manifest.name?.trim() || suggestedName,
+        minecraftVersion,
+        loader,
+        loaderVersion,
+        externalFileCount,
+        needsMetadata: !minecraftVersion,
+        detail: `CurseForge pack · ${externalFileCount} file${externalFileCount === 1 ? "" : "s"}`,
+      };
+    }
+
+    const root = packRootFor(probeDir);
+    const fileCount = relativeTree(root).length;
+    return {
+      format: "raw",
+      suggestedName,
+      minecraftVersion: null,
+      loader: null,
+      loaderVersion: null,
+      externalFileCount: 0,
+      needsMetadata: true,
+      detail: `Archive · ${fileCount} file${fileCount === 1 ? "" : "s"} — choose the Minecraft version and loader`,
+    };
   } finally {
     fs.rmSync(probeDir, { recursive: true, force: true });
   }
+}
+
+/** Installs a CurseForge manifest pack: downloads each listed file through CurseForge's
+ * public download link and adds the pack's own files. */
+async function installCurseForgeContents(
+  instanceId: string,
+  packPath: string,
+  opts: { contentId: string; taskId: string; packName: string; gameVersion: string; loader: string | null }
+): Promise<InstalledContent> {
+  const staging = modpackStagingDir(getInstanceDirById(instanceId));
+  const extractDir = path.join(staging, `${opts.contentId}.curseforge`);
+  const filesDir = path.join(staging, `${opts.contentId}.files`);
 
   try {
-    const deps = manifest.dependencies ?? {};
-    const minecraftVersion = deps.minecraft;
-    if (!minecraftVersion) {
-      throw new Error(
-        "This modpack doesn't declare its Minecraft version, so the launcher can't create an instance for it."
-      );
-    }
-    const { loader, loaderVersion } = loaderFromDependencies(deps);
+    await unpackLocal(packPath, extractDir);
+    const found = findCurseForgeManifest(extractDir);
+    if (!found) throw new Error("This CurseForge pack is missing its manifest.json.");
+    const { manifest, rootDir: manifestRoot } = found;
 
-    const packName = input.name.trim() || manifest.name?.trim() || "Imported Modpack";
-    startActivity(importTaskId, {
-      type: "modpack",
-      title: packName,
-      description: "Importing modpack",
-      status: "importing",
+    const overrides = safeRelativePath(manifest.overrides ?? "overrides");
+    if (!overrides) {
+      throw blocked("blocked-path", `The pack "${opts.packName}" points to a folder outside its own archive`);
+    }
+    const staged: StagedFiles = new Map();
+    stageFolder(staged, path.join(manifestRoot, overrides));
+
+    const files = (manifest.files ?? []).filter(
+      (entry): entry is { projectID: number; fileID: number; required?: boolean } =>
+        Number.isSafeInteger(entry?.projectID) && Number.isSafeInteger(entry?.fileID) && entry.required !== false
+    );
+    let done = 0;
+    await forEachLimited(files, PACK_DOWNLOADS_AT_ONCE, async ({ projectID, fileID }) => {
+      const from = path.join(filesDir, `${projectID}-${fileID}`);
+      // CurseForge gives no checksum without an API key, so the server check is all
+      // there is: the file must come from CurseForge itself.
+      const saved = await downloadFile({
+        url: curseForgeDownloadUrl(projectID, fileID),
+        dest: from,
+        hosts: CURSEFORGE_HOSTS,
+        label: `CurseForge file ${projectID}/${fileID}`,
+        signal: signalFor(opts.taskId),
+      });
+      const rel = `mods/${curseForgeFileName(saved.url, projectID, fileID)}`;
+      stage(staged, { path: rel, from, sha1: saved.sha1, size: saved.size });
+      done += 1;
+      progressActivity(
+        opts.taskId,
+        { progress: done / files.length, completedFiles: done, totalFiles: files.length, currentFile: path.basename(rel) },
+        "importing",
+        { description: `Downloaded ${done} of ${files.length} files` }
+      );
     });
 
-    const baseInput = {
-      name: packName,
-      minecraftVersion,
-      loader,
-      minRamMb: input.minRamMb,
-      maxRamMb: input.maxRamMb,
-    };
+    const name = typeof manifest.name === "string" ? manifest.name.trim() : "";
+    const version = typeof manifest.version === "string" ? manifest.version.trim() : "";
+    return finishPack(localPackRow(instanceId, opts, name || opts.packName, version || "local"), staged);
+  } finally {
+    fs.rmSync(extractDir, { recursive: true, force: true });
+    fs.rmSync(filesDir, { recursive: true, force: true });
+  }
+}
 
-    // `createInstance` validates pinned Forge/NeoForge builds against published versions;
-    // if a pack pins something the registry no longer lists, fall back to the recommended
-    // build rather than failing the whole import.
-    let instance: InstanceRecord;
-    try {
-      instance = await createInstance({
-        ...baseInput,
-        loaderVersion: loaderVersion ?? (loader === "vanilla" ? null : "latest"),
-      });
-    } catch (err) {
-      if (loader === "forge" || loader === "neoforge") {
-        instance = await createInstance({ ...baseInput, loaderVersion: "latest" });
-      } else {
-        throw err;
-      }
+/** Installs a raw pack (folder or ZIP with no manifest) by moving its whole tree into
+ * the instance. The user chooses the Minecraft version and loader in the import dialog. */
+async function installRawContents(
+  instanceId: string,
+  packPath: string,
+  opts: { contentId: string; packName: string; gameVersion: string; loader: string | null }
+): Promise<InstalledContent> {
+  const extractDir = path.join(modpackStagingDir(getInstanceDirById(instanceId)), `${opts.contentId}.raw`);
+  try {
+    await unpackLocal(packPath, extractDir);
+    const staged: StagedFiles = new Map();
+    stageFolder(staged, fs.statSync(packPath).isDirectory() ? extractDir : packRootFor(extractDir));
+    return finishPack(localPackRow(instanceId, opts, opts.packName, "local"), staged);
+  } finally {
+    fs.rmSync(extractDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Imports a local modpack (Modrinth .mrpack, CurseForge ZIP/folder, or a raw
+ * ZIP/folder) into a brand-new instance. Metadata comes from the pack when it has a
+ * manifest; raw packs use the version/loader chosen in the import dialog. On any
+ * failure the freshly-created instance is deleted so a half-installed pack never
+ * leaves a broken instance behind.
+ */
+export async function importModpackFromFile(
+  packPath: string,
+  input: ModpackImportInput
+): Promise<InstanceRecord> {
+  const probe = await probeModpack(packPath);
+
+  const minecraftVersion = (input.minecraftVersion?.trim() || probe.minecraftVersion || "").trim();
+  if (!minecraftVersion) {
+    throw new Error("Choose the Minecraft version this pack is built for.");
+  }
+  const loader = input.loader ?? probe.loader ?? "vanilla";
+  const loaderVersion =
+    input.loaderVersion ?? probe.loaderVersion ?? (loader === "vanilla" ? null : "latest");
+
+  const contentId = randomUUID();
+  const importTaskId = randomUUID();
+  const packName = input.name.trim() || probe.suggestedName;
+
+  startActivity(importTaskId, {
+    type: "modpack",
+    title: packName,
+    description: "Importing modpack",
+    status: "importing",
+  });
+
+  const baseInput = {
+    name: packName,
+    minecraftVersion,
+    loader,
+    minRamMb: input.minRamMb,
+    maxRamMb: input.maxRamMb,
+  };
+
+  let instance: InstanceRecord;
+  try {
+    instance = await createInstance({ ...baseInput, loaderVersion });
+  } catch (err) {
+    // A pack can pin a loader build that is no longer published. Fall back to the
+    // registry's recommended build rather than failing the whole import.
+    const message = err instanceof Error ? err.message : "";
+    const pinned = loader !== "vanilla" && loaderVersion !== "latest";
+    if (!pinned || !/not a published build|no published|does not support/i.test(message)) {
+      failActivity(importTaskId, message || "Modpack import failed");
+      throw err;
     }
+    try {
+      instance = await createInstance({ ...baseInput, loaderVersion: "latest" });
+    } catch (retryError) {
+      failActivity(importTaskId, retryError instanceof Error ? retryError.message : "Modpack import failed");
+      throw retryError;
+    }
+  }
 
+  try {
     progressActivity(importTaskId, {}, "importing", { description: "Installing pack contents" });
-    // From here on the import is tied to a concrete instance, so the UI can show the
-    // instance's real lifecycle state (INSTALLING) instead of treating it as ready.
     updateActivity(importTaskId, { instanceId: instance.id });
     const instancePath = getInstanceDirById(instance.id);
     const staging = modpackStagingDir(instancePath);
-    const target = path.join(staging, `${contentId}.mrpack`);
-    fs.copyFileSync(mrpackPath, target);
 
-    try {
+    if (probe.format === "modrinth") {
+      const target = path.join(staging, `${contentId}.mrpack`);
+      fs.copyFileSync(packPath, target);
       await installMrpackContents(instance.id, target, {
         contentId,
         gameVersion: instance.minecraftVersion,
         loader: loader === "vanilla" ? null : loader,
         meta: {
           taskId: importTaskId,
-          packName: manifest.name ?? packName,
-          versionNumber: manifest.versionId ?? "unknown",
+          packName,
+          versionNumber: "local",
           source: "local",
           sourceId: null,
           sourceVersionId: null,
         },
       });
-    } catch (err) {
-      // The instance was created purely for this import; don't leave a broken,
-      // half-installed instance behind when the pack contents fail to land.
-      try {
-        await deleteInstance(instance.id);
-      } catch {
-        // Best-effort cleanup — never mask the original import failure.
-      }
-      throw err;
+    } else if (probe.format === "curseforge") {
+      await installCurseForgeContents(instance.id, packPath, {
+        contentId,
+        taskId: importTaskId,
+        packName,
+        gameVersion: instance.minecraftVersion,
+        loader: loader === "vanilla" ? null : loader,
+      });
+    } else {
+      await installRawContents(instance.id, packPath, {
+        contentId,
+        packName,
+        gameVersion: instance.minecraftVersion,
+        loader: loader === "vanilla" ? null : loader,
+      });
     }
 
     succeedActivity(importTaskId, { description: "Modpack imported" });
     return instance;
   } catch (err) {
+    try {
+      await deleteInstance(instance.id);
+    } catch {
+      // Best-effort cleanup — never mask the original import failure.
+    }
     failActivity(importTaskId, err instanceof Error ? err.message : "Modpack import failed");
     throw err;
   }
@@ -693,19 +931,7 @@ export async function installModpackNewInstance(
     maxRamMb: input.maxRamMb,
   };
 
-  // createInstance validates pinned Forge/NeoForge builds against published versions;
-  // if a pack's loader build is stale/unlisted, fall back to the recommended build
-  // rather than failing the whole install.
-  let instance: InstanceRecord;
-  try {
-    instance = await createInstance({ ...baseInput, loaderVersion: "latest" });
-  } catch (err) {
-    if (loader === "forge" || loader === "neoforge") {
-      instance = await createInstance({ ...baseInput, loaderVersion: "latest" });
-    } else {
-      throw err;
-    }
-  }
+  const instance = await createInstance({ ...baseInput, loaderVersion: "latest" });
 
   try {
     await installContent(instance.id, versionId, "modpack");
@@ -722,76 +948,17 @@ export async function installModpackNewInstance(
   return instance;
 }
 
-function copyDirInto(src: string, dest: string, skipTop: (rel: string) => boolean): void {
-  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-    if (entry.isDirectory()) {
-      // Skip folders we manage separately (mods are installed via the manifest).
-      if (skipTop(entry.name)) continue;
-      fs.mkdirSync(path.join(dest, entry.name), { recursive: true });
-      copyDirInto(path.join(src, entry.name), path.join(dest, entry.name), () => false);
-    } else {
-      const target = assertWithin(dest, entry.name);
-      fs.copyFileSync(path.join(src, entry.name), target);
-    }
-  }
-}
-
-function relativeTree(root: string): string[] {
-  if (!fs.existsSync(root)) return [];
-  const out: string[] = [];
-  const walk = (dir: string, rel: string) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const entryRel = rel ? `${rel}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) {
-        walk(path.join(dir, entry.name), entryRel);
-      } else {
-        out.push(entryRel);
-      }
-    }
-  };
-  walk(root, "");
-  return out;
-}
-
-/** Uninstalls a modpack: deletes every mod file and override the pack recorded as
- * installing, but only when the current file still matches the recorded sha1 — a file
- * the user has since edited is left alone. */
+/** Uninstalls a modpack: deletes the files it installed, but leaves any file the user has
+ * edited since. */
 function uninstallModpack(instanceId: string, row: ContentRow): void {
   const instanceDir = getInstanceDirById(instanceId);
-  const db = getDb();
-
-  let manifest: { files: Array<{ path: string; sha1: string | null }>; overrides: string[] } | null = null;
-  try {
-    manifest = row.manifest ? JSON.parse(row.manifest) : null;
-  } catch {
-    manifest = null;
+  for (const rel of untouchedFiles(instanceDir, recordedFiles(row.manifest))) {
+    fs.rmSync(assertWithin(instanceDir, rel), { force: true });
   }
-
-  if (manifest) {
-    for (const f of manifest.files ?? []) {
-      if (!f.path.startsWith("mods/")) continue;
-      const filePath = assertWithin(path.join(instanceDir, "mods"), path.basename(f.path));
-      try {
-        if (!f.sha1 || sha1Of(filePath) === f.sha1) fs.rmSync(filePath, { force: true });
-      } catch {
-        // file already gone or unreadable — nothing to do
-      }
-    }
-    for (const rel of manifest.overrides ?? []) {
-      try {
-        const filePath = assertWithin(instanceDir, rel);
-        fs.rmSync(filePath, { force: true });
-      } catch {
-        // traversal guarded by assertWithin; skip anything outside the instance
-      }
-    }
+  deletePackMods(instanceId, row);
+  if (row.filename) {
+    fs.rmSync(assertWithin(modpackStagingDir(instanceDir), path.basename(row.filename)), { force: true });
   }
-
-  db.prepare("DELETE FROM mods WHERE instance_id = ? AND source = 'modpack' AND source_id = ?").run(
-    instanceId,
-    row.source_id ?? row.id
-  );
-  fs.rmSync(path.join(modpackStagingDir(instanceDir), `${row.id}.mrpack`), { force: true });
 }
 
 export async function installContent(
@@ -844,8 +1011,9 @@ async function installSingleFileCore(
     status: "downloading",
   });
 
+  let actualSha1: string;
   try {
-    await downloadWithProgress(file.url, destPath, taskId, version.name, category, instanceId);
+    actualSha1 = await downloadWithProgress(file, destPath, taskId, version.name, category, instanceId);
   } catch (err) {
     contentDownloadEvents.emit("complete", {
       taskId,
@@ -857,14 +1025,6 @@ async function installSingleFileCore(
     throw err;
   }
 
-  const actualSha1 = sha1Of(destPath);
-  if (file.sha1 && actualSha1.toLowerCase() !== file.sha1.toLowerCase()) {
-    fs.rmSync(destPath, { force: true });
-    contentDownloadEvents.emit("complete", { taskId, category, success: false, error: "Checksum mismatch" });
-    failActivity(taskId, "Downloaded file failed checksum verification and was removed.");
-    throw new Error("Downloaded file failed checksum verification and was removed.");
-  }
-
   const db = getDb();
   const existing = db
     .prepare("SELECT id, filename FROM content_items WHERE instance_id = ? AND category = ? AND source_id = ?")
@@ -872,8 +1032,10 @@ async function installSingleFileCore(
   const id = existing?.id ?? randomUUID();
   // Updating/reinstalling: drop the previously-downloaded file when its name changed
   // so an update never leaves a stale duplicate behind.
-  if (existing && existing.filename && existing.filename !== safeFilename) {
-    fs.rmSync(assertWithin(dir, path.basename(existing.filename)), { force: true });
+  if (existing?.filename) {
+    const oldPath = assertWithin(dir, path.basename(existing.filename));
+    if (oldPath !== destPath) fs.rmSync(oldPath, { force: true });
+    fs.rmSync(`${oldPath}.disabled`, { force: true });
   }
 
   const row: ContentRow = {
@@ -901,7 +1063,7 @@ async function installSingleFileCore(
              @filename, @enabled, @sha1, @game_version, @loader, @manifest)
      ON CONFLICT(id) DO UPDATE SET
        name = @name, version = @version, filename = @filename, sha1 = @sha1,
-       source_version_id = @source_version_id, game_version = @game_version`
+       source_version_id = @source_version_id, game_version = @game_version, enabled = 1`
   ).run(row);
 
   contentDownloadEvents.emit("complete", { taskId, category, success: true });

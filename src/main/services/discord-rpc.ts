@@ -26,13 +26,16 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { logger } from "./logger";
 import { DISCORD_APP_ID } from "../../shared/constants/discord";
+import { NOXARA_SITE } from "../../shared/constants/site";
+import { discordServerLabel } from "../../shared/privacy";
 
-const APP_ID = process.env.NOXARA_DISCORD_APP_ID ?? DISCORD_APP_ID;
+const APP_ID = process.env.NOXARA_DISCORD_APP_ID ?? process.env.YUZEI_DISCORD_APP_ID ?? DISCORD_APP_ID;
 
 /** Discord exposes up to 10 pipes; apps already holding a lower one push us higher. */
 const PIPE_LIMIT = 9;
 const BASE_RETRY_MS = 2_000;
 const MAX_RETRY_MS = 30_000;
+const MAX_FRAME_BYTES = 64 * 1024;
 
 enum Opcode {
   Handshake = 0,
@@ -42,18 +45,70 @@ enum Opcode {
   Pong = 4,
 }
 
-/** What we want Discord to display. Field names are intentionally Noxara-side (camel
- * case); `start` is an epoch-ms timestamp for the session elapsed clock. */
+/** Where the player is. "game" means the game runs, but nothing said where. */
+export type Place = "launcher" | "starting" | "game" | "menu" | "world" | "server";
+/** What Discord may know. The texts are made here in buildPresencePayload, so nobody can pass one in. */
 export interface DiscordActivity {
-  details?: string;
-  state?: string;
-  /** Epoch ms the activity started — Discord renders an elapsed timer from it. */
+  place?: Place;
+  minecraftVersion?: string;
+  loader?: string;
+  /** Started with Noxara Client. */
+  client?: boolean;
+  /** Only used with place "server". Shown only when it is a plain domain. */
+  server?: string;
+  hideServer?: boolean;
+  /** Epoch ms the activity started. Discord counts up from it. */
   start?: number;
-  largeImage?: string;
-  largeText?: string;
+  /** The pictures on the website answered. Discord shows a hole for a picture that does not exist. */
+  pictures?: boolean;
 }
 
-export class DiscordRpcClient {
+/** Format only recognized version/loader identifiers, never user-assigned names. */
+export function minecraftSessionLabel(activity: Pick<DiscordActivity, "minecraftVersion" | "loader">): string {
+  // Only recognized Minecraft identifiers, never instance names, paths or arbitrary metadata.
+  const version = /^(?:1\.\d{1,2}(?:\.\d{1,2})?(?:-(?:pre|rc)\d{1,2})?|\d{2}w\d{2}[a-z]|(?:2[6-9]|[3-9]\d)\.\d{1,2}(?:\.\d{1,2})?)$/.test(activity.minecraftVersion ?? "")
+    ? activity.minecraftVersion : undefined;
+  const loaders: Record<string, string> = { vanilla: "Vanilla", fabric: "Fabric", forge: "Forge", neoforge: "NeoForge", quilt: "Quilt" };
+  const loader = Object.hasOwn(loaders, activity.loader ?? "") ? loaders[activity.loader!] : undefined;
+  return version ? `${version}${loader ? ` • ${loader}` : ""}` : "Minecraft";
+}
+
+const PICTURES = `${NOXARA_SITE}/discord`;
+const HOVER: Record<Place, string> = { launcher: "In the launcher", starting: "Starting", game: "Playing", menu: "In the menus", world: "Singleplayer", server: "Multiplayer" };
+
+/** Final allowlist: fixed texts, a checked version, a known loader and a checked domain. Never names, paths, party info or join secrets. */
+export function buildPresencePayload(activity: DiscordActivity): Record<string, unknown> {
+  const place = activity.place;
+  if (!place || !Object.hasOwn(HOVER, place)) return {};
+  const [version, loader] = minecraftSessionLabel(activity).split(" • ");
+  const game = version === "Minecraft" ? "Minecraft" : `Minecraft ${version}`;
+  const kind = activity.client === true ? "Noxara Client" : loader && loader !== "Vanilla" ? loader : null;
+  const details = place === "launcher" ? "In the launcher" : kind ? `${game} • ${kind}` : game;
+  const state = place === "launcher" ? "Picking what to play"
+    : place === "starting" ? "Starting the game"
+    : place === "menu" ? "In the menus"
+    : place === "world" ? "Singleplayer"
+    : place === "server" ? discordServerLabel(activity.server, activity.hideServer ? "hide" : "domain")
+    : "Playing";
+  const start = activity.start, picture = activity.pictures === true;
+  return {
+    type: 0,
+    // The member list then says "Minecraft 26.3" and not only the name of the launcher.
+    status_display_type: place === "launcher" ? 0 : 2,
+    details, state,
+    ...(typeof start === "number" && Number.isFinite(start) && start > 0 ? { timestamps: { start } } : {}),
+    ...(picture ? {
+      assets: {
+        // The logo in the launcher. In the game an island for each place, with the logo in its corner.
+        large_image: `${PICTURES}/${place}.png`, large_text: place === "launcher" ? "Noxara Launcher" : HOVER[place], large_url: NOXARA_SITE,
+        ...(place === "launcher" ? {} : { small_image: `${PICTURES}/noxara.png`, small_text: "Noxara Launcher" }),
+      },
+      buttons: [{ label: "Get Noxara", url: NOXARA_SITE }],
+    } : {}),
+  };
+}
+
+class DiscordRpcClient {
   private socket: net.Socket | null = null;
   private enabled = false;
   private ready = false;
@@ -81,7 +136,10 @@ export class DiscordRpcClient {
    * Calling with an empty activity clears the presence.
    */
   setActivity(activity: DiscordActivity): void {
+    // Discord only takes a few updates per minute, so the same thing is not sent twice.
+    const same = this.currentActivity !== null && JSON.stringify(buildPresencePayload(activity)) === JSON.stringify(buildPresencePayload(this.currentActivity));
     this.currentActivity = activity;
+    if (same) return;
     if (this.ready && this.socket) {
       this.sendFrame(this.socket, Opcode.Frame, this.buildSetActivity(activity));
     }
@@ -121,6 +179,7 @@ export class DiscordRpcClient {
       socket.destroy();
       if (this.socket === socket) this.socket = null;
       this.buffer = Buffer.alloc(0);
+      this.ready = false;
     };
 
     socket.on("connect", () => {
@@ -156,9 +215,11 @@ export class DiscordRpcClient {
   private onData(chunk: Buffer): void {
     if (!this.socket) return;
     this.buffer = Buffer.concat([this.buffer, chunk]);
+    if (this.buffer.length > MAX_FRAME_BYTES + 8) { this.socket.destroy(); return; }
     while (this.buffer.length >= 8) {
       const opcode = this.buffer.readUInt32LE(0);
       const length = this.buffer.readUInt32LE(4);
+      if (length > MAX_FRAME_BYTES) { this.socket.destroy(); return; }
       if (this.buffer.length < 8 + length) return;
       const payload = this.buffer.subarray(8, 8 + length);
       this.buffer = this.buffer.subarray(8 + length);
@@ -185,10 +246,11 @@ export class DiscordRpcClient {
       }
       case Opcode.Ping:
         // Echo the server's ping payload back as a PONG to keep the pipe alive.
-        this.sendFrame(socket, Opcode.Pong, safeParse(payload));
+        this.sendFrame(socket, Opcode.Pong, payload);
         break;
       case Opcode.Close:
-        if (this.enabled) this.scheduleRetry();
+        // The close listener clears the socket and schedules a reconnect.
+        socket.destroy();
         break;
       default:
         break;
@@ -217,7 +279,7 @@ export class DiscordRpcClient {
 
   private sendFrame(socket: net.Socket, opcode: Opcode, payload: unknown): void {
     if (!socket.writable) return;
-    const json = Buffer.from(JSON.stringify(payload), "utf8");
+    const json = Buffer.isBuffer(payload) ? payload : Buffer.from(JSON.stringify(payload), "utf8");
     const header = Buffer.alloc(8);
     header.writeUInt32LE(opcode, 0);
     header.writeUInt32LE(json.length, 4);
@@ -229,29 +291,12 @@ export class DiscordRpcClient {
   }
 
   private buildSetActivity(activity: DiscordActivity): unknown {
-    const activityPayload: Record<string, unknown> = {};
-    if (activity.state) activityPayload.state = activity.state;
-    if (activity.details) activityPayload.details = activity.details;
-    if (activity.start) activityPayload.timestamps = { start: activity.start };
-    if (activity.largeImage || activity.largeText) {
-      activityPayload.assets = {
-        ...(activity.largeImage ? { large_image: activity.largeImage } : {}),
-        ...(activity.largeText ? { large_text: activity.largeText } : {}),
-      };
-    }
+    const activityPayload = buildPresencePayload(activity);
     return {
       cmd: "SET_ACTIVITY",
-      args: { pid: process.pid, activity: activityPayload },
+      args: { pid: process.pid, activity: Object.keys(activityPayload).length ? activityPayload : null },
       nonce: randomUUID(),
     };
-  }
-}
-
-function safeParse(buffer: Buffer): unknown {
-  try {
-    return JSON.parse(buffer.toString("utf8"));
-  } catch {
-    return {};
   }
 }
 

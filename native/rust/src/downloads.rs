@@ -44,6 +44,21 @@ impl std::fmt::Display for DownloadCancelled {
 
 impl std::error::Error for DownloadCancelled {}
 
+/// The file arrived but its content is not what the manifest says.
+#[derive(Debug)]
+struct HashMismatch(String);
+
+impl std::fmt::Display for HashMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} did not match its checksum and was not kept", self.0)
+    }
+}
+
+impl std::error::Error for HashMismatch {}
+
+/// Limit for files whose manifest doesn't say how big they are.
+const MAX_UNKNOWN_SIZE_BYTES: u64 = 1024 * 1024 * 1024;
+
 fn cancelled_registry() -> &'static Mutex<HashSet<String>> {
     static REGISTRY: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     REGISTRY.get_or_init(|| Mutex::new(HashSet::new()))
@@ -204,7 +219,11 @@ pub async fn download_batch(
                             break;
                         }
                         tracing::warn!("download attempt {attempt}/{attempts} failed for {}: {e:#}", task.label);
+                        let refused = e.chain().any(|cause| cause.is::<crate::net::Blocked>());
                         last_err = Some(e);
+                        if refused {
+                            break;
+                        }
                         if attempt < attempts {
                             tokio::time::sleep(std::time::Duration::from_millis(500 * attempt as u64)).await;
                         }
@@ -212,6 +231,10 @@ pub async fn download_batch(
                 }
             }
             if let Some(e) = last_err {
+                // One bad copy can be a broken connection. Every attempt being wrong is not.
+                if let Some(bad) = e.downcast_ref::<HashMismatch>() {
+                    crate::net::report("bad-checksum", &bad.to_string());
+                }
                 tracing::warn!("download permanently failed for {} after {attempts} attempts: {e:#}", task.label);
                 failed.lock().unwrap().push(task.label.clone());
             }
@@ -286,6 +309,18 @@ async fn download_single(
     // subtract the previous attempt's contribution from the shared counter and the
     // progress would double-count those bytes.
     let result: Result<()> = (async {
+        crate::net::check_url(&task.url)?;
+        // Some Maven files come without a hash in the manifest. Ask the server for the
+        // one it publishes next to the file.
+        let expected_sha1 = match task.sha1.as_deref() {
+            Some(sha1) if !sha1.is_empty() => Some(sha1.to_string()),
+            _ => crate::net::published_sha1(client, &task.url).await?,
+        };
+        let max_bytes = match task.size {
+            Some(size) if size > 0 => size,
+            _ => MAX_UNKNOWN_SIZE_BYTES,
+        };
+
         let mut builder = client.get(&task.url);
         if let Some(t) = request_timeout {
             builder = builder.timeout(t);
@@ -309,6 +344,11 @@ async fn download_single(
                 return Err(anyhow::Error::new(DownloadCancelled));
             }
             let chunk = chunk?;
+            if attempt_bytes + chunk.len() as u64 > max_bytes {
+                drop(file);
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                anyhow::bail!("{} is larger than expected", task.label);
+            }
             file.write_all(&chunk).await?;
             attempt_bytes += chunk.len() as u64;
             downloaded_bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed);
@@ -324,10 +364,10 @@ async fn download_single(
             return Err(anyhow::Error::new(DownloadCancelled));
         }
 
-        if let Some(expected) = &task.sha1 {
-            if !expected.is_empty() && !sha1_matches(&tmp_path, expected).await {
+        if let Some(expected) = &expected_sha1 {
+            if !sha1_matches(&tmp_path, expected).await {
                 let _ = tokio::fs::remove_file(&tmp_path).await;
-                anyhow::bail!("sha1 mismatch for {}", task.label);
+                return Err(anyhow::Error::new(HashMismatch(task.label.clone())));
             }
         }
 
@@ -444,6 +484,68 @@ mod tests {
     fn part_path_handles_windows_style_paths() {
         let win = part_path_for(Path::new("C:\\runtime\\bin\\java.exe"));
         assert_eq!(win, PathBuf::from("C:\\runtime\\bin\\java.exe.part"));
+    }
+
+    /// Answers each connection with the body for its path, or 404.
+    fn serve(files: Vec<(&'static str, Vec<u8>)>) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let answer = if path == "/away" {
+                    b"HTTP/1.1 302 Found\r\nLocation: https://example.com/x.jar\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+                } else if let Some((_, body)) = files.iter().find(|(name, _)| *name == path) {
+                    let mut out = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes();
+                    out.extend_from_slice(body);
+                    out
+                } else {
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+                };
+                let _ = stream.write_all(&answer);
+            }
+        });
+        base
+    }
+
+    async fn fetch(url: String, sha1: Option<&str>, size: Option<u64>) -> (Vec<String>, bool) {
+        let dir = std::env::temp_dir().join(format!("noxara-dl-{}-{}", std::process::id(), hex::encode(Sha1::digest(url.as_bytes()))));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dest = dir.join("file.jar");
+        let client = crate::net::build_client().unwrap();
+        let task = DownloadTask { url, dest: dest.clone(), sha1: sha1.map(str::to_string), size, label: "file".into() };
+        let failed = download_batch(&client, &dir.to_string_lossy(), vec![task], 1, 1, None).await.unwrap();
+        let kept = dest.exists() || part_path_for(&dest).exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        (failed, kept)
+    }
+
+    #[tokio::test]
+    async fn files_are_only_kept_when_they_check_out() {
+        let good = hex::encode(Sha1::digest(b"hello"));
+        let base = serve(vec![
+            ("/a.jar", b"hello".to_vec()),
+            ("/b.jar", b"hello".to_vec()),
+            ("/b.jar.sha1", b"0000000000000000000000000000000000000000".to_vec()),
+            ("/c.jar", b"hello".to_vec()),
+            ("/c.jar.sha1", good.clone().into_bytes()),
+        ]);
+        let ok = (Vec::<String>::new(), true);
+        let refused = (vec!["file".to_string()], false);
+
+        assert_eq!(fetch(format!("{base}/a.jar"), Some(&good), Some(5)).await, ok);
+        assert_eq!(fetch(format!("{base}/a.jar?2"), None, None).await, refused, "404 for the odd path");
+        assert_eq!(fetch(format!("{base}/a.jar"), Some(&"1".repeat(40)), None).await, refused, "wrong hash");
+        assert_eq!(fetch(format!("{base}/a.jar"), Some(&good), Some(3)).await, refused, "bigger than the manifest says");
+        assert_eq!(fetch(format!("{base}/b.jar"), Some(""), None).await, refused, "wrong published hash");
+        assert_eq!(fetch(format!("{base}/c.jar"), Some(""), None).await, ok);
+        assert_eq!(fetch(format!("{base}/away"), Some(&good), None).await, refused, "redirect to another server");
+        assert_eq!(fetch("https://example.com/a.jar".into(), Some(&good), None).await, refused, "unknown server");
     }
 
     #[test]

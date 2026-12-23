@@ -13,7 +13,7 @@ describe("logger scrub", () => {
     };
     const out = scrub(ctx) as typeof ctx;
     expect(out.taskId).toBe("abc");
-    expect(out.username).toBe("steve");
+    expect(out.username).toBe("[REDACTED]");
     expect(out.access_token).toBe("[REDACTED]");
     expect(out.account.accessToken).toBe("[REDACTED]");
     expect(out.account.device_code).toBe("[REDACTED]");

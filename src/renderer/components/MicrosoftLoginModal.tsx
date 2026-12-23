@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import type { AccountRecord } from "@shared/types/ipc";
 import { friendlyErrorMessage } from "../lib/coreErrors";
+import { ModalFrame } from "./ModalFrame";
 
 type Phase = "starting" | "waiting" | "finishing" | "error";
 
@@ -17,6 +18,14 @@ export function MicrosoftLoginModal({
   const [verificationUri, setVerificationUri] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const startedRef = useRef(false);
+  const closedRef = useRef(false);
+
+  // Closing also ends the sign-in, so the code can't add an account afterwards.
+  function close() {
+    closedRef.current = true;
+    void window.noxara.cancelMicrosoftLogin().catch(() => undefined);
+    onClose();
+  }
 
   useEffect(() => {
     if (startedRef.current) return; // React 18 StrictMode double-invokes effects in dev
@@ -29,14 +38,12 @@ export function MicrosoftLoginModal({
         setVerificationUri(info.verificationUri);
         setPhase("waiting");
 
-        const account = await window.noxara.completeMicrosoftLogin(
-          info.deviceCode,
-          info.pollIntervalSeconds,
-          info.expiresInSeconds
-        );
+        const account = await window.noxara.completeMicrosoftLogin(info.deviceCode);
+        if (closedRef.current) return;
         setPhase("finishing");
         onSuccess(account);
       } catch (e) {
+        if (closedRef.current) return;
         setError(friendlyErrorMessage(e));
         setPhase("error");
       }
@@ -45,7 +52,7 @@ export function MicrosoftLoginModal({
   }, []);
 
   return (
-    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-8 animate-fade-in">
+    <ModalFrame label="Microsoft sign-in" onClose={close}>
       <div className="yz-card w-full max-w-sm p-6 animate-modal-in text-center">
         <h2 className="text-sm font-semibold mb-4">Microsoft Sign-In</h2>
 
@@ -56,7 +63,7 @@ export function MicrosoftLoginModal({
             <p className="text-xs text-noxara-muted mb-3">
               Open the Microsoft login page and enter this code:
             </p>
-            <div className="yz-input font-mono text-lg tracking-widest text-center py-3 mb-3 select-all">
+            <div className="yz-input text-lg text-center py-3 mb-3 select-all">
               {userCode}
             </div>
             <button
@@ -85,18 +92,18 @@ export function MicrosoftLoginModal({
         {phase === "error" && (
           <>
             <p className="text-sm text-noxara-error mb-4">{error}</p>
-            <button onClick={onClose} className="yz-btn-secondary w-full">
+            <button onClick={close} className="yz-btn-secondary w-full">
               Close
             </button>
           </>
         )}
 
         {phase !== "error" && (
-          <button onClick={onClose} className="yz-btn-ghost w-full mt-4 text-xs">
+          <button onClick={close} className="yz-btn-ghost w-full mt-4 text-xs">
             Cancel
           </button>
         )}
       </div>
-    </div>
+    </ModalFrame>
   );
 }

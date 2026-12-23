@@ -19,8 +19,8 @@ import { coreBridge, type CoreBridgeError } from "./core-bridge";
 import { getInstanceDirById, listInstances } from "./instances";
 import { getSettings } from "./settings";
 import { detectJava } from "./java";
-import { versionsDir, librariesDir } from "../filesystem/paths";
-import { ensureVersionAssetsAndLibraries } from "./game-files";
+import { librariesDir } from "../filesystem/paths";
+import { clientJarFor, ensureVersionAssetsAndLibraries } from "./game-files";
 import { getFabricVersionDetail } from "./fabric";
 import { getQuiltVersionDetail } from "./quilt";
 import { listInstalledMods, getModDependencies, redownloadMissingModFiles, installMissingDependencies } from "./mods";
@@ -33,6 +33,12 @@ import type {
 } from "../../shared/types/ipc";
 
 type VersionDetail = any;
+
+/** Where noxara-core puts the "installed" marker, see forge.rs and neoforge.rs. */
+function loaderMavenPath(loader: "forge" | "neoforge", mcVersion: string): string[] {
+  if (loader === "forge") return ["net", "minecraftforge", "forge"];
+  return ["net", "neoforged", mcVersion === "1.20.1" ? "forge" : "neoforge"];
+}
 
 interface HealthCheckBuilder {
   checks: InstanceHealthCheck[];
@@ -73,7 +79,10 @@ async function resolveDetailFor(mcVersion: string, loader: string, loaderVersion
   return { detail, recommendedJavaMajor };
 }
 
-async function javaAvailable(instanceJavaPath: string | null): Promise<{ ok: boolean; detail: string }> {
+async function javaAvailable(
+  instanceJavaPath: string | null,
+  neededMajor: number
+): Promise<{ ok: boolean; missing?: boolean; detail: string }> {
   if (instanceJavaPath) {
     return fs.existsSync(instanceJavaPath)
       ? { ok: true, detail: instanceJavaPath }
@@ -87,10 +96,11 @@ async function javaAvailable(instanceJavaPath: string | null): Promise<{ ok: boo
   }
   try {
     const installs = await detectJava();
-    if (installs.length === 0) {
-      return { ok: false, detail: "No Java runtime detected on this system." };
-    }
-    return { ok: true, detail: installs[0].path };
+    // Same rule as launch.ts: the exact version, otherwise it is downloaded at launch.
+    const match = installs.find((j) => j.majorVersion === neededMajor);
+    return match
+      ? { ok: true, detail: match.path }
+      : { ok: false, missing: true, detail: `Java ${neededMajor} is not installed yet — it's downloaded on first launch.` };
   } catch {
     return { ok: false, detail: "Java detection failed." };
   }
@@ -149,7 +159,7 @@ export async function checkInstanceHealth(instanceId: string): Promise<InstanceH
   try {
     const { detail, recommendedJavaMajor } = await resolveDetailFor(instance.minecraftVersion, instance.loader, instance.loaderVersion);
 
-    const clientJar = path.join(versionsDir(), `${detail.id}.jar`);
+    const clientJar = clientJarFor(detail.id);
     const jarOk = fs.existsSync(clientJar) && fs.statSync(clientJar).size > 0;
     builder.add({
       id: "client",
@@ -158,27 +168,14 @@ export async function checkInstanceHealth(instanceId: string): Promise<InstanceH
       detail: jarOk ? `Client jar present (${detail.id})` : "Client jar missing — Repair will re-download it.",
     });
 
-    if (instance.loader === "fabric" || instance.loader === "quilt") {
-      const jsonOk = fs.existsSync(path.join(versionsDir(), `${detail.id}.json`));
-      builder.add({
-        id: "loader-json",
-        label: `${instance.loader === "fabric" ? "Fabric" : "Quilt"} profile`,
-        status: jsonOk ? "ok" : "warning",
-        detail: jsonOk ? "Profile json cached" : "Profile json not cached — it's fetched at launch (no action needed).",
-      });
-    }
-
     // Java: recommended major for this version vs. what's actually configured/found.
-    const java = await javaAvailable(instance.javaPath);
+    const java = await javaAvailable(instance.javaPath, recommendedJavaMajor);
     builder.add({
       id: "java",
       label: "Java runtime",
-      status: java.ok ? "ok" : "error",
-      detail: java.ok ? java.detail : `${java.detail} Open Java Manager to fix it.`,
+      status: java.ok ? "ok" : java.missing ? "warning" : "error",
+      detail: java.ok || java.missing ? java.detail : `${java.detail} Open Java Manager to fix it.`,
     });
-    builder.checks[builder.checks.length - 1].detail = `${java.detail}${
-      java.ok && recommendedJavaMajor ? ` (needs Java ${recommendedJavaMajor}+)` : ""
-    }`;
   } catch (err) {
     builder.add({
       id: "client",
@@ -190,7 +187,7 @@ export async function checkInstanceHealth(instanceId: string): Promise<InstanceH
 
   if (instance.loader === "forge" || instance.loader === "neoforge") {
     const fullVersion = instance.loaderVersion;
-    const marker = path.join(librariesDir(), ".forge-installed", `${fullVersion}.json`);
+    const marker = path.join(librariesDir(), ".forge-installed", "v2", ...loaderMavenPath(instance.loader, instance.minecraftVersion), `${fullVersion}.json`);
     const markerOk = fs.existsSync(marker);
     builder.add({
       id: "loader",

@@ -6,9 +6,9 @@ import { toast } from "../stores/useToastStore";
 import { Button } from "../components/ui/button";
 import { Badge } from "../components/ui/badge";
 import { Alert } from "../components/ui/alert";
-import { Separator } from "../components/ui/separator";
 import { EmptyState } from "../components/EmptyState";
 import { PageHeader } from "../components/PageHeader";
+import { SectionTitle, StatRow } from "../components/PageParts";
 import { SkinViewer, type SkinViewerHandle } from "../components/skin-viewer/SkinViewer";
 import type { SkinModel, AnimationType } from "../components/skin-viewer/playerModel";
 import { cn } from "../lib/utils";
@@ -60,9 +60,13 @@ export default function SkinsPage() {
   const isOffline = account?.kind === "offline";
 
   async function refresh() {
-    const list = await window.noxara.listSkins();
-    setSkins(list);
-    setLoading(false);
+    try {
+      setSkins(await window.noxara.listSkins());
+    } catch (e) {
+      toast.error("Couldn't load skins", e instanceof Error ? e.message : undefined);
+    } finally {
+      setLoading(false);
+    }
   }
 
   useEffect(() => {
@@ -149,7 +153,12 @@ export default function SkinsPage() {
   }
 
   async function handleDelete(id: string) {
-    await window.noxara.deleteSkin(id);
+    try {
+      await window.noxara.deleteSkin(id);
+    } catch (e) {
+      toast.error("Couldn't remove skin", e instanceof Error ? e.message : undefined);
+      return;
+    }
     await refresh();
     if (appliedSkinId === id) setAppliedSkinId(null);
     if (previewSkin?.id === id) setPreviewSkin(null);
@@ -158,7 +167,12 @@ export default function SkinsPage() {
 
   async function handleRename(id: string) {
     if (!renameValue.trim()) return;
-    await window.noxara.renameSkin(id, renameValue.trim());
+    try {
+      await window.noxara.renameSkin(id, renameValue.trim());
+    } catch (e) {
+      toast.error("Couldn't rename skin", e instanceof Error ? e.message : undefined);
+      return;
+    }
     await refresh();
     setRenamingId(null);
   }
@@ -172,17 +186,16 @@ export default function SkinsPage() {
         : "No skin on this account — showing the default skin.";
 
   return (
-    <div className="w-full space-y-5 p-4 md:p-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <PageHeader title="Skins" subtitle="Preview, manage and apply your Minecraft skins." />
-        <Button
-          variant="primary"
-          size="sm"
-          onClick={() => fileInputRef.current?.click()}
-          disabled={uploading}
-        >
-          <Upload size={14} /> {uploading ? "Uploading…" : "Upload Skin"}
-        </Button>
+    <div className="yz-page">
+      <PageHeader
+        title="Skins"
+        subtitle="Preview, manage and apply your Minecraft skins."
+        actions={
+          <button className="yz-btn-primary" onClick={() => fileInputRef.current?.click()} disabled={uploading}>
+            <Upload size={16} /> {uploading ? "Uploading…" : "Upload Skin"}
+          </button>
+        }
+      />
         <input
           ref={fileInputRef}
           type="file"
@@ -190,12 +203,18 @@ export default function SkinsPage() {
           className="hidden"
           onChange={(e) => e.target.files?.[0] && handleUpload(e.target.files[0])}
         />
-      </div>
 
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+      <StatRow stats={[
+        { label: "Account", value: account?.username ?? "Nobody yet", hint: isOffline ? "Offline account" : account ? "Microsoft account" : "Add one first" },
+        { label: "Wearing", value: skins.find((s) => s.id === appliedSkinId)?.name ?? (accountTexture ? (accountTexture.source === "mojang" ? "Your Minecraft skin" : "Selected skin") : "Default skin") },
+        { label: "Saved skins", value: skins.length },
+        { label: "Model", value: viewerModel === "slim" ? "Slim" : "Classic", hint: viewerModel === "slim" ? "Arms are 3 pixels wide" : "Arms are 4 pixels wide" },
+      ]} />
+
+      <div className="yz-columns items-start">
         {/* 3D viewer */}
         <div className="yz-card overflow-hidden">
-          <div className="relative h-[360px] sm:h-[440px] lg:h-[520px] bg-[radial-gradient(circle_at_50%_35%,rgba(255,255,255,0.05),transparent_60%)]">
+          <div className="relative h-[360px] sm:h-[440px] lg:h-[480px] bg-noxara-black">
             <SkinViewer
               ref={viewerRef}
               dataUrl={displayedDataUrl}
@@ -310,7 +329,7 @@ export default function SkinsPage() {
           </div>
 
           {isOffline && (
-            <Alert variant="default" title="Offline profile">
+            <Alert variant="default" title="Offline profile" className="border-0 bg-transparent px-0">
               Offline profiles have no Mojang account to upload to, so applying a skin
               stores it on your profile and carries it into the instance on every launch.
               Microsoft accounts get their skin uploaded to Mojang's real skin service —
@@ -320,11 +339,11 @@ export default function SkinsPage() {
         </div>
       </div>
 
-      <Separator />
+      <div className="h-6" />
 
       {/* Library */}
       <div>
-        <h2 className="text-sm font-semibold text-noxara-text mb-3">My Skins</h2>
+        <SectionTitle title="My skins" note="PNG files, 64×64 or 64×32 pixels. Click one to preview it." />
 
         {loading ? (
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
@@ -355,16 +374,26 @@ export default function SkinsPage() {
               const isApplying = applyingId === skin.id;
               const isSelected = previewSkin?.id === skin.id;
               return (
-                <div
-                  key={skin.id}
+                  <div
+                    key={skin.id}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`Preview ${skin.name}`}
+                    onKeyDown={(event) => {
+                      if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+                        event.preventDefault();
+                        setPreviewSkin(skin);
+                        setViewerModel(skin.model);
+                      }
+                    }}
                   onClick={() => {
                     setPreviewSkin(skin);
                     setViewerModel(skin.model);
                   }}
                   className={cn(
-                    "yz-card p-3 cursor-pointer group transition-all duration-200 hover:-translate-y-0.5 hover:shadow-card-hover",
+                    "yz-card yz-tile p-3 cursor-pointer group",
                     isSelected
-                      ? "border-noxara-white/60 ring-1 ring-noxara-white/40"
+                      ? "border-noxara-white"
                       : isApplied
                         ? "border-noxara-success/40"
                         : "hover:border-noxara-border-strong"
@@ -374,7 +403,7 @@ export default function SkinsPage() {
                     className="w-full aspect-square rounded bg-noxara-elevated border border-noxara-border mb-2 overflow-hidden flex items-center justify-center relative"
                     style={{ imageRendering: "pixelated" }}
                   >
-                    <img src={skin.dataUrl} alt={skin.name} className="w-3/4 h-3/4 object-contain" />
+                    <img src={skin.dataUrl} alt={skin.name} className="yz-color-original w-3/4 h-3/4 object-contain" />
                     {isApplied && !isSelected && (
                       <Badge variant="success" className="absolute top-1.5 right-1.5">
                         <Check size={10} /> Applied
@@ -385,6 +414,7 @@ export default function SkinsPage() {
                   {renamingId === skin.id ? (
                     <input
                       autoFocus
+                      aria-label="Skin name"
                       value={renameValue}
                       onChange={(e) => setRenameValue(e.target.value)}
                       onBlur={() => handleRename(skin.id)}
@@ -418,7 +448,7 @@ export default function SkinsPage() {
                       )}
                     </Button>
                     <div
-                      className="flex gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity duration-150"
+                      className="flex gap-2"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <button

@@ -15,8 +15,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { app } from "electron";
+import { redactLogText } from "../../shared/privacy";
 
-const SECRET_KEY_PATTERN = /token|password|passwd|secret|authorization|xsts|devicecode|usercode/i;
+const SECRET_KEY_PATTERN = /token|password|passwd|secret|authorization|xsts|devicecode|usercode|username|address|server|host|path/i;
 
 /** Normalizes a key for secret matching: "access_token", "accessToken", "user_code"
  * and "userCode" all collapse to the same stripped form so both naming conventions
@@ -39,7 +40,7 @@ export function scrub(value: unknown, key?: string): unknown {
     }
     return out;
   }
-  return value;
+  return typeof value === "string" ? redactLogText(value) : value;
 }
 
 export interface Logger {
@@ -51,15 +52,15 @@ export interface Logger {
 
 /** Whether Settings → debug mode is currently enabled (checked per write so toggling
  * it takes effect without a restart). */
-export function isDebugLoggingEnabled(): boolean {
-  return process.env.NOXARA_LOG === "debug";
+function isDebugLoggingEnabled(): boolean {
+  return (process.env.NOXARA_LOG ?? process.env.YUZEI_LOG) === "debug";
 }
 
 function write(level: string, message: string, context?: Record<string, unknown>): void {
   const entry: Record<string, unknown> = {
     ts: new Date().toISOString(),
     level,
-    msg: message,
+    msg: redactLogText(message),
   };
   if (context && Object.keys(context).length > 0) {
     entry.ctx = scrub(context);
@@ -67,12 +68,12 @@ function write(level: string, message: string, context?: Record<string, unknown>
   const line = JSON.stringify(entry) + "\n";
   const dir = path.join(app.getPath("userData"), "logs");
   try {
-    fs.mkdirSync(dir, { recursive: true });
-    fs.appendFileSync(path.join(dir, "main.log"), line);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.appendFileSync(path.join(dir, "main.log"), line, { mode: 0o600 });
   } catch {
     // Logging must never take the app down — fall back to console.
-    if (level === "error") console.error(message);
-    else console.log(message);
+    if (level === "error") console.error(redactLogText(message));
+    else console.log(redactLogText(message));
   }
 }
 

@@ -22,7 +22,7 @@ import * as modrinth from "./modrinth";
 import type { InstanceRecord, ModrinthVersionFile } from "../../shared/types/ipc";
 
 /** Top-level instance folders that never belong in a pack's overrides. */
-const EXCLUDED_OVERRIDE_DIRS = new Set(["mods", "logs", "crash-reports", "screenshots", ".noxara"]);
+const EXCLUDED_OVERRIDE_DIRS = new Set(["mods", "logs", "crash-reports", "screenshots", ".yuzei", ".noxara"]);
 
 function sha1Of(filePath: string): string {
   const hash = createHash("sha1");

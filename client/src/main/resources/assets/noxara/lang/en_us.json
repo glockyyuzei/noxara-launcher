@@ -1,0 +1,16 @@
+{
+  "noxara.mods": "Mods",
+  "noxara.settings": "Menu settings",
+  "noxara.editHud": "Edit HUD",
+  "noxara.key.menu": "Open Noxara mods",
+  "noxara.key.zoom": "Zoom",
+  "key.category.noxara.keys": "Noxara",
+  "noxara.key.freelook": "Freelook",
+  "noxara.key.snap": "Snaplook",
+  "noxara.key.waypoint": "Save a waypoint",
+  "noxara.key.stopwatch": "Stopwatch: start or stop",
+  "noxara.key.stopwatch_reset": "Stopwatch: reset",
+  "noxara.key.text1": "Auto Text: message 1",
+  "noxara.key.text2": "Auto Text: message 2",
+  "noxara.key.text3": "Auto Text: message 3"
+}

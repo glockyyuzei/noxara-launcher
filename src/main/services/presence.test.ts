@@ -1,12 +1,13 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   PresenceController,
   extractServerAddress,
   isServerDisconnect,
+  parsePlace,
   parseServerConnect,
   type PresenceTarget,
 } from "./presence";
-import type { DiscordActivity } from "./discord-rpc";
+import { buildPresencePayload, type DiscordActivity } from "./discord-rpc";
 
 class FakeTarget implements PresenceTarget {
   enabled = false;
@@ -38,160 +39,104 @@ function info(overrides: Partial<Record<"instanceName" | "server", string>> = {}
   };
 }
 
+/** What Discord would really get. */
+const shown = (t: FakeTarget) => buildPresencePayload(t.last!) as { details: string; state: string; timestamps?: { start: number }; assets?: Record<string, string>; buttons?: unknown[]; status_display_type: number };
+
 describe("PresenceController", () => {
   let target: FakeTarget;
   let presence: PresenceController;
+  let online: boolean;
 
-  beforeEach(() => {
-    target = new FakeTarget();
-    presence = new PresenceController(target);
-  });
+  beforeEach(() => { online = false; target = new FakeTarget(); presence = new PresenceController(target, async () => online); });
+  afterEach(() => vi.restoreAllMocks());
+  const play = (id: string, more = {}) => { presence.onLaunchStart(id, { ...info(), ...more }); presence.onGameStarted(id); };
 
-  it("is inert until started (no Discord calls)", () => {
-    presence.onLaunchStart("a", info());
-    expect(target.calls).toBe(0);
-  });
-
-  it("shows the launcher activity once started", () => {
+  it("goes from the launcher into the game and back", () => {
     presence.start();
     expect(target.enabled).toBe(true);
-    expect(target.last).toEqual({
-      details: "Managing Minecraft instances",
-      state: "Minecraft Launcher",
-      largeImage: "noxara_logo",
-      largeText: "Noxara Launcher",
-    });
-  });
-
-  it("shows a launching activity while the pipeline runs", () => {
-    presence.start();
-    presence.onLaunchStart("a", info());
-    expect(target.last?.details).toBe("Launching Minecraft");
-    expect(target.last?.state).toBe("Hermitcraft");
-  });
-
-  it("shows Singleplayer once the game actually starts", () => {
-    presence.start();
-    presence.onLaunchStart("a", info());
+    expect(shown(target)).toMatchObject({ details: "In the launcher", status_display_type: 0 });
+    presence.onLaunchStart("a", { ...info(), minecraftVersion: "26.3", loader: "fabric", client: true });
+    expect(shown(target)).toMatchObject({ details: "Minecraft 26.3 • Noxara Client", state: "Starting the game", status_display_type: 2 });
+    expect(shown(target).timestamps).toBeUndefined();
     presence.onGameStarted("a");
-    expect(target.last?.details).toBe("Playing Minecraft");
-    expect(target.last?.state).toBe("Singleplayer");
-    expect(typeof target.last?.start).toBe("number");
+    expect(shown(target)).toMatchObject({ details: "Minecraft 26.3 • Noxara Client", state: "Playing", timestamps: { start: target.last!.start } });
+    presence.onPlace("a", "menu"); expect(shown(target).state).toBe("In the menus");
+    presence.onPlace("a", "world"); expect(shown(target).state).toBe("Singleplayer");
+    presence.onGameExited("a");
+    expect(shown(target).details).toBe("In the launcher");
   });
 
-  it("shows the joined server for a server launch", () => {
-    presence.start();
-    presence.onLaunchStart("a", info({ server: "play.hypixel.net" }));
-    presence.onGameStarted("a");
-    expect(target.last?.state).toBe("Playing on play.hypixel.net");
+  it("never shows the name of an instance", () => {
+    presence.start(); play("a", { instanceName: "My Secret Modpack", loader: "forge" });
+    expect(JSON.stringify(target.activities.map(buildPresencePayload))).not.toContain("Secret");
+    expect(shown(target).details).toBe("Minecraft 1.21 • Forge");
   });
 
-  it("clears the launching state when the launch pipeline fails", () => {
-    presence.start();
-    presence.onLaunchStart("a", info());
-    presence.onLaunchFailed("a");
-    expect(target.last?.details).toBe("Managing Minecraft instances");
+  it("shows a server only when the game says the player is on it", () => {
+    presence.start(); play("a", { server: "play.hypixel.net" });
+    presence.onServerTried("a", "play.hypixel.net");
+    expect(shown(target).state).toBe("Playing");
+    presence.onPlace("a", "server");
+    expect(shown(target).state).toBe("Playing on play.hypixel.net");
+    presence.onServerDisconnected("a");
+    expect(shown(target).state).toBe("In the menus");
+    // Back on a server without a known address: the old one must not come back.
+    presence.onPlace("a", "server");
+    expect(shown(target).state).toBe("Playing multiplayer");
   });
 
-  it("ignores a launch failure for a different instance", () => {
-    presence.start();
-    presence.onLaunchStart("a", info());
-    presence.onLaunchFailed("b");
-    expect(target.last?.details).toBe("Launching Minecraft");
+  it("hides IPs and follows the privacy setting at once", () => {
+    presence.start(); play("a"); presence.onServerTried("a", "2001:db8::1"); presence.onPlace("a", "server");
+    expect(shown(target).state).toBe("Playing multiplayer");
+    presence.onPlace("a", "menu"); presence.onServerTried("a", "play.example.com"); presence.onPlace("a", "server");
+    expect(shown(target).state).toBe("Playing on play.example.com");
+    presence.setPrivacy("hide"); expect(shown(target).state).toBe("Playing multiplayer");
+    presence.setPrivacy("disabled"); expect(target.enabled).toBe(false);
+    presence.start(); expect(target.enabled).toBe(false);
   });
 
-  it("prefers the most recently started running session", () => {
-    presence.start();
-    presence.onLaunchStart("a", info());
-    presence.onGameStarted("a");
-    presence.onLaunchStart("b", info());
-    presence.onGameStarted("b");
-    expect(target.last?.state).toBe("Singleplayer");
-    const first = target.activities[target.activities.length - 2];
-    const second = target.last;
-    expect((second?.start ?? 0)).toBeGreaterThanOrEqual(first?.start ?? 0);
-  });
-
-  it("returns to the remaining session when one game exits", () => {
-    presence.start();
-    presence.onLaunchStart("a", info());
-    presence.onGameStarted("a");
-    presence.onLaunchStart("b", info());
-    presence.onGameStarted("b");
+  it("follows the game that started last, and keeps the time of the other one", () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
+    presence.start(); play("a"); presence.onServerTried("a", "a.example.com"); presence.onPlace("a", "server");
+    clock.mockReturnValue(5000);
+    presence.onGameStarted("a"); // said twice
+    play("b"); presence.onPlace("b", "world");
+    expect(shown(target)).toMatchObject({ state: "Singleplayer", timestamps: { start: 5000 } });
     presence.onGameExited("b");
-    expect(target.last?.state).toBe("Singleplayer");
+    expect(shown(target)).toMatchObject({ state: "Playing on a.example.com", timestamps: { start: 1000 } });
   });
 
-  it("returns to the launcher activity when the last game exits", () => {
-    presence.start();
-    presence.onLaunchStart("a", info());
-    presence.onGameStarted("a");
-    presence.onGameExited("a");
-    expect(target.last?.details).toBe("Managing Minecraft instances");
+  it("goes back when a start fails, but only for that instance", () => {
+    presence.start(); presence.onLaunchStart("a", { ...info(), loader: "fabric" }); presence.onLaunchStart("b", info());
+    presence.onLaunchFailed("c"); expect(shown(target)).toMatchObject({ details: "Minecraft 1.21", state: "Starting the game" });
+    presence.onLaunchFailed("b"); expect(shown(target).details).toBe("Minecraft 1.21 • Fabric");
+    presence.onLaunchFailed("a"); expect(shown(target).details).toBe("In the launcher");
   });
 
-  it("switches to the joined server when the game reports a connect", () => {
-    presence.start();
-    presence.onLaunchStart("a", info());
-    presence.onGameStarted("a");
-    expect(target.last?.state).toBe("Singleplayer");
-    presence.onServerConnected("a", "Hypixel");
-    expect(target.last?.state).toBe("Playing on Hypixel");
+  it("sends nothing while it is off, and remembers what happened", () => {
+    presence.onLaunchStart("a", info()); expect(target.calls).toBe(0);
+    presence.start(); presence.stop(); const calls = target.calls;
+    presence.onGameStarted("a"); expect(target.calls).toBe(calls);
+    presence.start(); expect(shown(target)).toMatchObject({ details: "Minecraft 1.21", state: "Playing" });
   });
 
-  it("accepts a server connect even before game.started lands", () => {
-    presence.start();
-    presence.onServerConnected("a", "Hypixel");
-    presence.onLaunchStart("a", info());
-    presence.onGameStarted("a");
-    expect(target.last?.state).toBe("Playing on Hypixel");
+  it("uses pictures and the button only when the website has them", async () => {
+    presence.start(); await Promise.resolve(); await Promise.resolve();
+    expect(shown(target).assets).toBeUndefined(); expect(shown(target).buttons).toBeUndefined();
+    online = true; presence.stop(); presence.start(); await new Promise((r) => setTimeout(r, 0));
+    expect(shown(target).assets).toEqual({ large_image: "https://noxara-launcher.vercel.app/discord/launcher.png", large_text: "Noxara Launcher", large_url: "https://noxara-launcher.vercel.app" });
+    play("a"); presence.onPlace("a", "world");
+    expect(shown(target).assets).toMatchObject({ large_image: "https://noxara-launcher.vercel.app/discord/world.png", large_text: "Singleplayer", small_image: "https://noxara-launcher.vercel.app/discord/noxara.png" });
+    expect(shown(target).buttons).toEqual([{ label: "Get Noxara", url: "https://noxara-launcher.vercel.app" }]);
   });
+});
 
-  it("returns to Singleplayer when the player leaves the server", () => {
-    presence.start();
-    presence.onLaunchStart("a", info());
-    presence.onGameStarted("a");
-    presence.onServerConnected("a", "Hypixel");
-    presence.onServerDisconnected("a");
-    expect(target.last?.state).toBe("Singleplayer");
-  });
-
-  it("masks a launch-time --server when the player disconnects into singleplayer", () => {
-    presence.start();
-    presence.onLaunchStart("a", info({ server: "play.hypixel.net" }));
-    presence.onGameStarted("a");
-    expect(target.last?.state).toBe("Playing on play.hypixel.net");
-    presence.onServerDisconnected("a");
-    expect(target.last?.state).toBe("Singleplayer");
-  });
-
-  it("clears the server override when the game exits", () => {
-    presence.start();
-    presence.onLaunchStart("a", info());
-    presence.onGameStarted("a");
-    presence.onServerConnected("a", "Hypixel");
-    presence.onGameExited("a");
-    presence.onGameStarted("a");
-    expect(target.last?.state).toBe("Singleplayer");
-  });
-
-  it("stops pushing activities when disabled", () => {
-    presence.start();
-    presence.stop();
-    expect(target.enabled).toBe(false);
-    const calls = target.calls;
-    presence.onLaunchStart("a", info());
-    expect(target.calls).toBe(calls);
-  });
-
-  it("keeps bookkeeping across stop so re-enabling restores the right state", () => {
-    presence.start();
-    presence.onLaunchStart("a", info());
-    presence.onGameStarted("a");
-    presence.stop();
-    presence.start();
-    expect(target.last?.details).toBe("Playing Minecraft");
-    expect(target.last?.state).toBe("Singleplayer");
+describe("parsePlace", () => {
+  it("only knows the three places", () => {
+    expect(parsePlace("[12:00:00] [Render thread/INFO]: [STDOUT]: @noxara at world")).toBe("world");
+    expect(parsePlace("@noxara at server")).toBe("server");
+    expect(parsePlace("[12:00:00] [Render thread/INFO]: [CHAT] <Steve> @noxara at server")).toBeNull();
+    expect(parsePlace("@noxara at home")).toBeNull();
   });
 });
 

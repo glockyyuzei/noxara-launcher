@@ -1,3 +1,5 @@
 @echo off
-cd "C:\Users\WINDOWS 11\Desktop\Main Projects\Sub Projects\noxara-launcher"
-node node_modules/.bin/electron-builder --win --x64 --publish never %*
+cd /d "%~dp0"
+rem Builds everything first, so the installer never contains old code.
+call npm run build || exit /b 1
+call node_modules\.bin\electron-builder.cmd --win --x64 --publish never %*

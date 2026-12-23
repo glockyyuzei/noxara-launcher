@@ -5,8 +5,9 @@
 
 use anyhow::{Context, Result};
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
+
+const MAX_NATIVE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Extracts every file in each jar (except META-INF/*) directly into `dest_dir`,
 /// skipping directory entries and any path that would escape dest_dir.
@@ -30,7 +31,7 @@ fn extract_natives_sync(jar_paths: &[PathBuf], dest_dir: &Path) -> Result<()> {
 
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i)?;
-            let name = entry.name().to_string();
+            let name = entry.name()?.into_owned();
 
             if entry.is_dir() || name.starts_with("META-INF") {
                 continue;
@@ -43,10 +44,12 @@ fn extract_natives_sync(jar_paths: &[PathBuf], dest_dir: &Path) -> Result<()> {
                 Some(f) => f,
                 None => continue,
             };
+            if !file_name.to_str().is_some_and(crate::paths::is_safe_name) {
+                continue;
+            }
             let dest_path = dest_dir.join(file_name);
 
-            let mut buf = Vec::with_capacity(entry.size() as usize);
-            entry.read_to_end(&mut buf)?;
+            let buf = crate::paths::read_capped(&mut entry, MAX_NATIVE_BYTES)?;
             fs::write(&dest_path, &buf)
                 .with_context(|| format!("failed to write native file {}", dest_path.display()))?;
         }

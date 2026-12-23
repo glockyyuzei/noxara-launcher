@@ -26,9 +26,18 @@ export const DEFAULT_SETTINGS: LauncherSettings = {
   minimizeToTray: false,
   confirmBeforeCloseRunningInstances: true,
   discordRpc: true,
+  discordServerPrivacy: "domain",
+  shareOnline: true,
+  noxaraMenus: true,
+  noxaraSpeed: true,
+  noxaraPlayers: null,
   uiScale: 1,
   compactMode: false,
-  uiAnimations: true,
+  uiTheme: "dark",
+  // Animations are part of the launcher's feel; users can opt into the OS preference
+  // or turn motion off entirely in Settings → Appearance.
+  motionPreference: "full",
+  ui3dEffects: true,
   downloadRetryCount: 3,
   downloadTimeoutSec: 120,
   debugMode: false,
@@ -64,9 +73,22 @@ export function clampSettings(s: Record<string, unknown>): LauncherSettings {
         ? s.confirmBeforeCloseRunningInstances
         : d.confirmBeforeCloseRunningInstances,
     discordRpc: typeof s.discordRpc === "boolean" ? s.discordRpc : d.discordRpc,
+    discordServerPrivacy: s.discordServerPrivacy === "hide" || s.discordServerPrivacy === "disabled" ? s.discordServerPrivacy : "domain",
+    shareOnline: typeof s.shareOnline === "boolean" ? s.shareOnline : d.shareOnline,
+    noxaraMenus: typeof s.noxaraMenus === "boolean" ? s.noxaraMenus : d.noxaraMenus,
+    noxaraSpeed: typeof s.noxaraSpeed === "boolean" ? s.noxaraSpeed : d.noxaraSpeed,
+    noxaraPlayers: typeof s.noxaraPlayers === "boolean" ? s.noxaraPlayers : d.noxaraPlayers,
     uiScale: typeof s.uiScale === "number" && s.uiScale >= 0.7 && s.uiScale <= 1.5 ? s.uiScale : d.uiScale,
     compactMode: typeof s.compactMode === "boolean" ? s.compactMode : d.compactMode,
-    uiAnimations: typeof s.uiAnimations === "boolean" ? s.uiAnimations : d.uiAnimations,
+    uiTheme: s.uiTheme === "light" ? "light" : "dark",
+    motionPreference:
+      s.motionPreference === "system" || s.motionPreference === "off" || s.motionPreference === "full"
+        ? s.motionPreference
+        : // Migrate the old boolean: a user who disabled animations keeps them off.
+          s.uiAnimations === false
+          ? "off"
+          : d.motionPreference,
+    ui3dEffects: typeof s.ui3dEffects === "boolean" ? s.ui3dEffects : d.ui3dEffects,
     downloadRetryCount:
       typeof s.downloadRetryCount === "number" && s.downloadRetryCount >= 1 && s.downloadRetryCount <= 5
         ? Math.round(s.downloadRetryCount)

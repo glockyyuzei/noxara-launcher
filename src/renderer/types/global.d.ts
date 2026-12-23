@@ -32,6 +32,7 @@ import type {
   InstalledContent,
   ModpackUpdateInfo,
   ModpackImportInput,
+  ModpackProbe,
   DownloadTaskInfo,
   DownloadTasksChangedPayload,
   ActivityListPayload,
@@ -40,12 +41,16 @@ import type {
   InstanceHealthReport,
   ModDependenciesResult,
   ServerRecord,
+  SecurityEvent,
   ServerInput,
   ServerPingResult,
   LauncherSettings,
+  SystemInfo,
   SkinRecord,
   AccountSkinTexture,
   MicrosoftDeviceCodeInfo,
+  NoxaraAccount,
+  NoxaraLoginInfo,
 } from "@shared/types/ipc";
 
 declare global {
@@ -72,7 +77,24 @@ declare global {
       setActiveAccount(id: string): Promise<void>;
       removeAccount(id: string): Promise<void>;
       startMicrosoftLogin(): Promise<MicrosoftDeviceCodeInfo>;
-      completeMicrosoftLogin(deviceCode: string, pollIntervalSeconds: number, expiresInSeconds: number): Promise<AccountRecord>;
+      /** Takes the id from startMicrosoftLogin. The real device code stays in the main process. */
+      completeMicrosoftLogin(loginId: string): Promise<AccountRecord>;
+      cancelMicrosoftLogin(): Promise<void>;
+      getNoxaraAccount(): Promise<NoxaraAccount | null>;
+      startNoxaraLogin(): Promise<NoxaraLoginInfo>;
+      openNoxaraLogin(id: string): Promise<void>;
+      completeNoxaraLogin(id: string): Promise<NoxaraAccount>;
+      cancelNoxaraLogin(): Promise<void>;
+      disconnectNoxara(): Promise<void>;
+      openNoxaraWebsite(): Promise<void>;
+      linkMinecraft(): Promise<NoxaraAccount | null>;
+      adminDoor(): Promise<import("@shared/types/ipc").AdminDoor>;
+      openAdmin(password: string): Promise<import("@shared/types/ipc").AdminDoor>;
+      closeAdmin(): Promise<void>;
+      adminCall<T>(page: string, query?: Record<string, string>, body?: object): Promise<T>;
+      adminPicture(address: string): Promise<string>;
+      listSecurityEvents(): Promise<SecurityEvent[]>;
+      onSecurityEvent(cb: (event: SecurityEvent) => void): () => void;
       openExternal(url: string): Promise<void>;
       refreshAccountProfile(accountId: string): Promise<AccountRecord>;
       launchInstance(id: string, extraGameArgs?: string[]): Promise<{ started: boolean }>;
@@ -97,7 +119,9 @@ declare global {
       checkModpackUpdates(instanceId: string): Promise<ModpackUpdateInfo[]>;
       checkContentUpdates(instanceId: string, category: ContentCategory): Promise<ModpackUpdateInfo[]>;
       pickModpackFile(): Promise<string | null>;
-      importModpackFromFile(mrpackPath: string, input: ModpackImportInput): Promise<InstanceRecord>;
+      pickModpackFolder(): Promise<string | null>;
+      probeModpack(packPath: string): Promise<ModpackProbe>;
+      importModpackFromFile(packPath: string, input: ModpackImportInput): Promise<InstanceRecord>;
       installModpackNewInstance(versionId: string, input: ModpackImportInput): Promise<InstanceRecord>;
       pickModpackSavePath(defaultFileName: string): Promise<string | null>;
       exportModpack(instanceId: string, destPath: string): Promise<{ exported: boolean }>;
@@ -131,6 +155,8 @@ declare global {
       windowMinimize(): void;
       windowMaximize(): void;
       windowClose(): void;
+      windowIsMaximized(): Promise<boolean>;
+      onWindowStateChanged(cb: (isMaximized: boolean) => void): () => void;
       onDownloadProgress(cb: (p: DownloadProgressPayload) => void): () => void;
       onDownloadComplete(cb: (p: DownloadCompletePayload) => void): () => void;
       onGameOutput(cb: (p: GameOutputPayload) => void): () => void;

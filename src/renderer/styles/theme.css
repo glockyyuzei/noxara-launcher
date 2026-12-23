@@ -1,0 +1,142 @@
+@font-face {
+  font-family: Inter; font-style: normal; font-weight: 100 900; font-display: swap;
+  src: url("/fonts/inter-latin-variable.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Geist Mono"; font-style: normal; font-weight: 100 900; font-display: swap;
+  src: url("/fonts/geist-mono-latin-variable.woff2") format("woff2");
+}
+/* RGB channels support Tailwind opacity modifiers. Semantic aliases stay achromatic. */
+:root {
+  color-scheme: dark;
+  --radius-sm: 8px;
+  --radius: 10px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --black: 8 8 8;
+  --void: 11 11 11;
+  --surface: 17 17 17;
+  --elevated: 23 23 23;
+  --border: 37 37 37;
+  --border-strong: 55 55 55;
+  --muted: 136 136 136;
+  --subtle: 170 170 170;
+  --text: 245 245 245;
+  --white: 245 245 245;
+  --faint: 85 85 85;
+  --mint: 245 245 245;
+  --success: 210 210 210;
+  --error: 245 245 245;
+  --warning: 185 185 185;
+  --control-fill: 23 23 23;
+  --control-hover: 32 32 32;
+  --control-active: 15 15 15;
+  --primary-hover: 255 255 255;
+  --primary-active: 210 210 210;
+  --launch-side: 176 176 176;
+  --launch-under: 126 126 126;
+  --launch-slot: 6 6 6;
+  --shine-color: 160 160 160;
+  --duration: 200ms;
+  --duration-slow: 260ms;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --spring: cubic-bezier(0.25, 1.5, 0.45, 1);
+  --transition-properties: background-color, border-color, color, opacity, transform;
+  --icon-shift: 2px;
+  --icon-turn: 0deg;
+  --play-icon-scale: 1.1;
+  --label-shift: 3px;
+  --route-shift: 10px;
+  --modal-scale: 0.98;
+  --focus-width: 2px;
+  --focus-offset: 2px;
+  --border-width: 1px;
+  --font-ui: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-display: Inter, "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Geist Mono", Consolas, monospace;
+  --text-xs: max(12px, 0.75rem);
+  --text-sm: max(13px, 0.875rem);
+  --text-base: max(14px, 0.9375rem);
+  --text-lg: max(13px, 1.1875rem);
+  --text-xl: max(13px, 1.3125rem);
+  --text-2xl: max(27px, 1.875rem);
+  --text-hero: clamp(1.9rem, 2.9vw, 2.3rem);
+  --tracking-label: 0.06em;
+  --tracking-wordmark: 0.18em;
+  --space: 0.25rem;
+  --control-height: 2.25rem;
+  --play-height: 3rem;
+  --icon-target: 1.5rem;
+  --titlebar-height: 3.5rem;
+  --sidebar-width: 12.5rem;
+  --sidebar-collapsed: 3.75rem;
+  --hero-mark-size: clamp(8rem, 20vw, 15rem);
+  --hero-min-height: 19rem;
+  --scrollbar-size: 9px;
+  --progress-height: 6px;
+  --segment-size: 10px;
+  --segment-gap: 2px;
+  --overlay: rgb(var(--black) / 0.82);
+  --progress-mask: none;
+  --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23888888' stroke-width='1.6'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+  --checkbox-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%230a0a0a' stroke-width='2'%3E%3Cpath d='m3 8 3 3 7-7'/%3E%3C/svg%3E");
+}
+
+/* Light theme keeps the same achromatic scale with the luminance inverted. Names stay
+   semantic (surface, border, text), so every component adapts without per-page rules. */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --black: 243 243 243;
+  --void: 249 249 249;
+  --surface: 255 255 255;
+  --elevated: 245 245 245;
+  --border: 224 224 224;
+  --border-strong: 200 200 200;
+  --muted: 108 108 108;
+  --subtle: 64 64 64;
+  --text: 16 16 16;
+  --white: 16 16 16;
+  --faint: 158 158 158;
+  --mint: 16 16 16;
+  --success: 46 46 46;
+  --error: 16 16 16;
+  --warning: 82 82 82;
+  --control-fill: 245 245 245;
+  --control-hover: 232 232 232;
+  --control-active: 218 218 218;
+  --primary-hover: 38 38 38;
+  --primary-active: 64 64 64;
+  --launch-side: 74 74 74;
+  --launch-under: 48 48 48;
+  --launch-slot: 190 190 190;
+  --shine-color: 150 150 150;
+  --overlay: rgb(20 20 20 / 0.35);
+  --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23646464' stroke-width='1.6'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+  --checkbox-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23f5f5f5' stroke-width='2'%3E%3Cpath d='m3 8 3 3 7-7'/%3E%3C/svg%3E");
+}
+
+@keyframes yz-page-in {
+  from { opacity: 0; transform: translateY(var(--route-shift)); }
+  to { opacity: 1; transform: translateY(0); }
+}
+/* Dialog surfaces rise from the bottom of the viewport instead of scaling in place. */
+@keyframes yz-modal-in {
+  from { opacity: 0; transform: translateY(28px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes yz-pop-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.99); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes yz-rise-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes yz-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes yz-mint-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}

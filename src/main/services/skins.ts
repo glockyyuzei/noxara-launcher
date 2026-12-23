@@ -24,7 +24,7 @@ import { skinsDir } from "../filesystem/paths";
 import { assertWithin } from "../filesystem/paths";
 import { getAccountById, resolveMinecraftSession } from "./accounts";
 import { uploadSkinToMojang, fetchProfileForAvatar } from "../auth/microsoft";
-import { fetchWithTimeout } from "./http";
+import { fetchWithTimeout, readCapped } from "./http";
 import type { AccountSkinTexture, SkinRecord } from "../../shared/types/ipc";
 
 interface SkinRow {
@@ -155,7 +155,7 @@ async function downloadPngDataUrl(url: string): Promise<string | null> {
   try {
     const resp = await fetchWithTimeout(url, {});
     if (!resp.ok) return null;
-    const buf = Buffer.from(await resp.arrayBuffer());
+    const buf = await readCapped(resp, 4 * 1024 * 1024);
     if (buf.length === 0) return null;
     return `data:image/png;base64,${buf.toString("base64")}`;
   } catch {
@@ -201,7 +201,7 @@ export async function getAccountSkinTexture(accountId: string): Promise<AccountS
 
 /** Marks a stored skin as this account's selected skin in the launcher UI only —
  * see the module doc comment. Use `applySkin` to actually push it to Mojang. */
-export function setAccountSkin(accountId: string, skinId: string | null): void {
+function setAccountSkin(accountId: string, skinId: string | null): void {
   const db = getDb();
   if (skinId === null) {
     db.prepare("DELETE FROM account_skins WHERE account_id = ?").run(accountId);
@@ -250,18 +250,6 @@ export async function applySkin(accountId: string, skinId: string): Promise<void
   // Only persisted as "selected" once Mojang has actually confirmed the upload —
   // never claim a skin is applied off the back of a failed request.
   setAccountSkin(accountId, skinId);
-}
-
-/** Absolute path of an account's selected skin PNG, or null if none is selected. */
-export function getAccountSkinPath(accountId: string): string | null {
-  const link = getDb()
-    .prepare("SELECT skin_id FROM account_skins WHERE account_id = ?")
-    .get(accountId) as { skin_id: string } | undefined;
-  if (!link) return null;
-  const row = getDb().prepare("SELECT file_path FROM skins WHERE id = ?").get(link.skin_id) as
-    | { file_path: string }
-    | undefined;
-  return row && fs.existsSync(row.file_path) ? row.file_path : null;
 }
 
 /** Result of carrying an account's selected skin into an instance's game directory. */
@@ -328,6 +316,9 @@ export function carrySkinIntoInstance(accountId: string, instanceDir: string): C
       fs.rmSync(metaPath, { force: true });
       return { ok: false, pngPath: null, reason: "skin verification failed — carried file didn't match" };
     }
+    // Keep the prior build's integration filenames usable as compatibility aliases.
+    fs.copyFileSync(pngPath, assertWithin(instanceDir, "yuzei-skin.png"));
+    fs.copyFileSync(metaPath, assertWithin(instanceDir, "yuzei-skin.json"));
     return { ok: true, pngPath, reason: null };
   } catch (err) {
     return {

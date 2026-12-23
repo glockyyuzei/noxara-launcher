@@ -23,13 +23,14 @@ export function ModCard({
 }) {
   const [imgFailed, setImgFailed] = useState(false);
   return (
-    <div className="yz-card p-4 flex gap-3.5 hover:border-noxara-border-strong hover:-translate-y-0.5 hover:shadow-card-hover transition-all duration-200">
+    <article className="yz-card yz-tile p-4 flex flex-wrap sm:flex-nowrap gap-4">
       <button
         onClick={onOpen}
-        className="shrink-0 w-14 h-14 rounded-md bg-noxara-elevated border border-noxara-border overflow-hidden yz-focus-ring"
+        aria-label={`View ${mod.title}`}
+        className="shrink-0 w-12 h-12 rounded-md bg-noxara-elevated overflow-hidden yz-focus-ring"
       >
         {mod.iconUrl && !imgFailed ? (
-          <img src={mod.iconUrl} alt="" className="w-full h-full object-cover" onError={() => setImgFailed(true)} />
+          <img src={mod.iconUrl} alt="" className="yz-content-logo w-full h-full object-cover" onError={() => setImgFailed(true)} />
         ) : (
           <div className="w-full h-full flex items-center justify-center text-noxara-muted text-xs font-semibold">
             {mod.title.slice(0, 1).toUpperCase()}
@@ -38,11 +39,12 @@ export function ModCard({
       </button>
 
       <div className="min-w-0 flex-1">
-        <button onClick={onOpen} className="text-left w-full yz-focus-ring rounded">
-          <h3 className="text-sm font-semibold text-noxara-text truncate">{mod.title}</h3>
-          <p className="text-xs text-noxara-muted mt-0.5 line-clamp-2">{mod.description}</p>
+        <button onClick={onOpen} className="yz-content-open w-full yz-focus-ring rounded">
+          <h3 className="text-base font-semibold text-noxara-text truncate">{mod.title}</h3>
+          <p className="text-sm text-noxara-muted mt-1 line-clamp-2">{mod.description}</p>
         </button>
-        <div className="flex items-center gap-3 mt-2 text-xs text-noxara-muted">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-3 text-xs text-noxara-muted">
+          {mod.author && <span className="truncate">by {mod.author}</span>}
           <span className="flex items-center gap-1">
             <Download size={12} /> {formatCount(mod.downloads)}
           </span>
@@ -50,7 +52,7 @@ export function ModCard({
             <Users size={12} /> {formatCount(mod.follows)}
           </span>
           {mod.loaders.slice(0, 2).map((l) => (
-            <span key={l} className="px-1.5 py-0.5 rounded bg-noxara-elevated border border-noxara-border capitalize">
+            <span key={l} className="capitalize">
               {l}
             </span>
           ))}
@@ -68,6 +70,6 @@ export function ModCard({
           </button>
         )}
       </div>
-    </div>
+    </article>
   );
 }

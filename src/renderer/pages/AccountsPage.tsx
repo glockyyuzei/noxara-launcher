@@ -1,15 +1,43 @@
 import { useEffect, useState } from "react";
-import { Plus, Trash2, Check, Users, RefreshCw } from "lucide-react";
+import { Presence } from "../components/Presence";
+import { Plus, Trash2, Check, Users, RefreshCw, ShieldCheck, UserRound, type LucideIcon } from "lucide-react";
 import { useAccountStore } from "../stores/useAccountStore";
+import { useNoxaraStore } from "../stores/useNoxaraStore";
 import { AccountAvatar } from "../components/AccountAvatar";
 import { MicrosoftLoginModal } from "../components/MicrosoftLoginModal";
 import { EmptyState } from "../components/EmptyState";
 import { PageHeader } from "../components/PageHeader";
+import { PageColumns, SectionTitle, StatRow } from "../components/PageParts";
+import { ProfileCard } from "./home/ProfileCard";
 import { toast } from "../stores/useToastStore";
 import type { AccountRecord } from "@shared/types/ipc";
+import { NoxaraAccountCard } from "../components/NoxaraAccountCard";
+import { ModalFrame } from "../components/ModalFrame";
+
+function AccountType({ icon: Icon, title, points, action, onAction }: {
+  icon: LucideIcon;
+  title: string;
+  points: string[];
+  action: string;
+  onAction: () => void;
+}) {
+  return (
+    <div className="yz-card flex flex-col p-5">
+      <h3 className="flex items-center gap-2 text-sm font-semibold"><Icon size={15} className="text-noxara-subtle" /> {title}</h3>
+      <ul className="mb-5 mt-3 space-y-2 text-xs text-noxara-subtle">
+        {points.map((point) => (
+          <li key={point} className="flex gap-2"><Check size={13} className="mt-0.5 shrink-0 text-noxara-muted" /> {point}</li>
+        ))}
+      </ul>
+      <button onClick={onAction} className="yz-btn-secondary mt-auto w-full">{action}</button>
+    </div>
+  );
+}
 
 export default function AccountsPage() {
   const { accounts, loading, hasLoaded, refresh, switchAccount, createOffline, refreshProfile, remove } = useAccountStore();
+  const active = accounts.find((a) => a.isActive) ?? null;
+  const noxara = useNoxaraStore((s) => s.account?.name);
   const [showAdd, setShowAdd] = useState(false);
   const [showMicrosoftLogin, setShowMicrosoftLogin] = useState(false);
   const [offlineUsername, setOfflineUsername] = useState("");
@@ -77,7 +105,7 @@ export default function AccountsPage() {
   }
 
   return (
-    <div className="p-4 md:p-6 max-w-3xl mx-auto">
+    <div className="yz-page">
       <PageHeader
         title="Accounts"
         subtitle="Manage who you play as."
@@ -88,6 +116,17 @@ export default function AccountsPage() {
         }
       />
 
+      <StatRow stats={[
+        { label: "Playing as", value: active?.username ?? "Nobody yet" },
+        { label: "Accounts", value: accounts.length },
+        { label: "Microsoft", value: accounts.filter((a) => a.kind === "microsoft").length, hint: "Works on every server" },
+        { label: "Offline", value: accounts.filter((a) => a.kind === "offline").length, hint: "Only on this computer" },
+      ]} />
+
+      <PageColumns label="Player preview" aside={<ProfileCard />}>
+      <NoxaraAccountCard />
+      <section>
+      <SectionTitle title="Your accounts" note="The active one is used when you launch a game." />
       {loading && !hasLoaded ? (
         <div className="space-y-2">
           <div className="yz-skeleton h-16 rounded-md" />
@@ -122,7 +161,7 @@ export default function AccountsPage() {
                 <div className="min-w-0">
                   <div className="text-sm font-medium truncate">{a.username}</div>
                   <div className="text-xs text-noxara-muted truncate">
-                    {a.kind === "microsoft" ? "Microsoft Account" : "Offline Account"}
+                    {a.kind === "microsoft" ? "Microsoft Account" : a.username === noxara ? "Noxara Account" : "Offline Account"}
                   </div>
                 </div>
               </div>
@@ -139,7 +178,7 @@ export default function AccountsPage() {
                 )}
                 {a.isActive ? (
                   <span className="text-xs text-noxara-success px-2 py-1 flex items-center gap-1 font-medium">
-                    <Check size={13} /> ACTIVE
+                    <Check size={13} /> Active
                   </span>
                 ) : (
                   <button
@@ -162,11 +201,39 @@ export default function AccountsPage() {
         </div>
       )}
 
-      {showAdd && (
-        <div
-          className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-8 animate-fade-in"
-          onKeyDown={(e) => e.key === "Escape" && setShowAdd(false)}
-        >
+      </section>
+
+      <section>
+        <SectionTitle title="What each account can do" />
+        <div className="grid gap-4 md:grid-cols-2">
+          <AccountType
+            icon={ShieldCheck}
+            title="Microsoft account"
+            points={[
+              "Joins every server, also the ones that check your account",
+              "Skins you apply here also change in the real game",
+              "Your sign-in is kept by Windows, not in a launcher file",
+            ]}
+            action="Sign in with Microsoft"
+            onAction={() => setShowMicrosoftLogin(true)}
+          />
+          <AccountType
+            icon={UserRound}
+            title="Offline account"
+            points={[
+              "Plays single player and servers that allow offline players",
+              "Skins stay on this computer",
+              "Only needs a username, no internet",
+            ]}
+            action="Add offline account"
+            onAction={() => setShowAdd(true)}
+          />
+        </div>
+      </section>
+      </PageColumns>
+
+      <Presence open={showAdd}>
+        <ModalFrame label="Add account" onClose={() => setShowAdd(false)}>
           <div className="yz-card w-full max-w-sm p-6 animate-modal-in">
             <h2 className="text-sm font-semibold mb-4">Add Account</h2>
 
@@ -177,9 +244,7 @@ export default function AccountsPage() {
               Login with Microsoft
             </button>
             <p className="text-xs text-noxara-muted mb-5">
-              Requires Noxara Labs to have configured a real Azure AD client ID
-              (<code>NOXARA_MSA_CLIENT_ID</code>) — if it's missing you'll see a clear error
-              instead of a silent failure.
+              You sign in on Microsoft's own page. Noxara never sees your password.
             </p>
 
             <div className="border-t border-noxara-border pt-4">
@@ -214,18 +279,18 @@ export default function AccountsPage() {
               </div>
             </div>
           </div>
-        </div>
-      )}
+        </ModalFrame>
+      </Presence>
 
-      {showMicrosoftLogin && (
+      <Presence open={showMicrosoftLogin}>
         <MicrosoftLoginModal
           onClose={() => setShowMicrosoftLogin(false)}
           onSuccess={handleMicrosoftLoginSuccess}
         />
-      )}
+      </Presence>
 
-      {pendingRemoveId && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-8 animate-fade-in">
+      <Presence open={!!pendingRemoveId}>
+        <ModalFrame label="Remove account" onClose={() => setPendingRemoveId(null)}>
           <div className="yz-card w-full max-w-sm p-6 animate-modal-in">
             <h2 className="text-sm font-semibold mb-2">Remove account?</h2>
             <p className="text-sm text-noxara-muted mb-5">
@@ -247,8 +312,8 @@ export default function AccountsPage() {
               </button>
             </div>
           </div>
-        </div>
-      )}
+        </ModalFrame>
+      </Presence>
     </div>
   );
 }

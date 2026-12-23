@@ -115,7 +115,21 @@ pub struct QuiltLoaderVersion {
     pub build: Option<i64>,
     pub maven: String,
     pub version: String,
+    #[serde(default)]
     pub stable: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_current_api_without_fabric_stable_field() {
+        let loader: QuiltLoaderVersion = serde_json::from_str(
+            r#"{"maven":"org.quiltmc:quilt-loader:0.29.2","version":"0.29.2","build":2,"separator":"."}"#
+        ).unwrap();
+        assert!(!loader.stable);
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -146,10 +160,22 @@ pub async fn get_loader_versions(client: &reqwest::Client, game_version: &str) -
     .await
     .map_err(|e| anyhow::Error::new(quilt_api_error(e)))?;
 
-    Ok(entries.into_iter().map(|e| e.loader).collect())
+    let mut loaders: Vec<_> = entries.into_iter().map(|e| e.loader).collect();
+    // Quilt does not promise newest-first ordering or Fabric's stability flag.
+    for loader in &mut loaders {
+        loader.stable = !loader.version.contains('-');
+    }
+    loaders.sort_by(|a, b| {
+        let numeric = |v: &str| v.split('-').next().unwrap_or(v).split('.')
+            .map(|part| part.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
+        numeric(&b.version).cmp(&numeric(&a.version))
+            .then_with(|| b.stable.cmp(&a.stable))
+            .then_with(|| b.build.cmp(&a.build))
+    });
+    Ok(loaders)
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct QuiltProfileJson {
     id: String,
     libraries: Vec<QuiltLibrary>,
@@ -157,7 +183,7 @@ struct QuiltProfileJson {
     main_class: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct QuiltLibrary {
     name: String,
     url: Option<String>,
@@ -182,7 +208,9 @@ pub async fn build_quilt_version_detail(
         encode_path_segment(loader_version),
     );
 
-    let profile: QuiltProfileJson = meta_fetch(MAX_ATTEMPTS, || {
+    let cache_path = crate::mojang::profile_cache_path("quilt", &url)?;
+    let profile: QuiltProfileJson = crate::mojang::cached_profile(&cache_path, || async {
+        meta_fetch(MAX_ATTEMPTS, || {
         let url = url.clone();
         async move {
             let resp = client
@@ -197,7 +225,8 @@ pub async fn build_quilt_version_detail(
         }
     })
     .await
-    .map_err(|e| anyhow::Error::new(quilt_api_error(e)))?;
+        .map_err(|e| anyhow::Error::new(quilt_api_error(e)))
+    }).await?;
 
     let mut merged = vanilla_detail.clone();
     merged.id = profile.id;

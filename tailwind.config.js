@@ -1,73 +1,46 @@
 /** @type {import('tailwindcss').Config} */
-export default {
+const color = (name) => `rgb(var(--${name}) / <alpha-value>)`;
+const radius = {
+  none: "0px",
+  sm: "var(--radius-sm)",
+  DEFAULT: "var(--radius)",
+  md: "var(--radius)",
+  lg: "var(--radius-lg)",
+  xl: "var(--radius-lg)",
+  "2xl": "var(--radius-xl)",
+  "3xl": "var(--radius-xl)",
+  full: "9999px",
+};
+
+module.exports = {
   content: ["./src/renderer/index.html", "./src/renderer/**/*.{ts,tsx}"],
   darkMode: "class",
   theme: {
+    borderRadius: radius,
+    boxShadow: { none: "none" },
+    fontFamily: {
+      sans: ["var(--font-ui)"],
+      mono: ["var(--font-mono)"],
+      display: ["var(--font-display)"],
+    },
+    fontSize: {
+      xs: ["var(--text-xs)", "1.5"], sm: ["var(--text-sm)", "1.5"],
+      base: ["var(--text-base)", "1.5"], lg: ["var(--text-lg)", "1.4"],
+      xl: ["var(--text-xl)", "1.3"], "2xl": ["var(--text-2xl)", "1.25"],
+    },
+    transitionProperty: Object.fromEntries(["DEFAULT", "all", "colors", "opacity", "shadow", "transform"].map((key) => [key, "var(--transition-properties)"])),
+    transitionDuration: Object.fromEntries(["DEFAULT", "75", "100", "150", "200", "300", "500", "700", "1000"].map((key) => [key, "var(--duration)"])),
+    transitionTimingFunction: { DEFAULT: "var(--ease)", out: "var(--ease)" },
     extend: {
-      colors: {
-        noxara: {
-          black: "#0a0a0a",
-          void: "#121212",
-          surface: "#1a1a1a",
-          elevated: "#212121",
-          border: "#2a2a2a",
-          "border-strong": "#3a3a3a",
-          muted: "#6b6b6b",
-          subtle: "#9c9c9c",
-          text: "#e8e8e8",
-          white: "#ffffff",
-          success: "#4ade80",
-          error: "#f87171",
-          warning: "#facc15",
-        },
-      },
-      fontFamily: {
-        sans: ["Inter", "system-ui", "sans-serif"],
-        mono: ["JetBrains Mono", "ui-monospace", "monospace"],
-      },
-      borderRadius: {
-        sm: "6px",
-        DEFAULT: "8px",
-        md: "10px",
-        lg: "12px",
-        xl: "16px",
-      },
-      boxShadow: {
-        card: "0 1px 2px 0 rgb(0 0 0 / 0.35)",
-        "card-hover": "0 8px 24px -6px rgb(0 0 0 / 0.5)",
-        popover: "0 16px 40px -8px rgb(0 0 0 / 0.55)",
-      },
-      transitionDuration: {
-        DEFAULT: "150ms",
-      },
-      keyframes: {
-        "toast-in": {
-          "0%": { opacity: "0", transform: "translateY(8px) scale(0.98)" },
-          "100%": { opacity: "1", transform: "translateY(0) scale(1)" },
-        },
-        "dropdown-in": {
-          "0%": { opacity: "0", transform: "translateY(4px) scale(0.98)" },
-          "100%": { opacity: "1", transform: "translateY(0) scale(1)" },
-        },
-        "fade-in": {
-          "0%": { opacity: "0" },
-          "100%": { opacity: "1" },
-        },
-        "modal-in": {
-          "0%": { opacity: "0", transform: "scale(0.97) translateY(4px)" },
-          "100%": { opacity: "1", transform: "scale(1) translateY(0)" },
-        },
-        shimmer: {
-          "0%": { backgroundPosition: "-400px 0" },
-          "100%": { backgroundPosition: "400px 0" },
-        },
-      },
+      // Compatibility namespace for existing components; all values live in theme.css.
+      colors: { noxara: Object.fromEntries(["black", "void", "surface", "elevated", "border", "border-strong", "muted", "subtle", "text", "white", "mint", "success", "error", "warning"].map((key) => [key, color(key)])) },
       animation: {
-        "toast-in": "toast-in 200ms cubic-bezier(0.16, 1, 0.3, 1)",
-        "dropdown-in": "dropdown-in 150ms cubic-bezier(0.16, 1, 0.3, 1)",
-        "fade-in": "fade-in 150ms ease-out",
-        "modal-in": "modal-in 200ms cubic-bezier(0.16, 1, 0.3, 1)",
-        shimmer: "shimmer 1.6s ease-in-out infinite",
+        "toast-in": "yz-page-in var(--duration) var(--ease)",
+        "dropdown-in": "yz-pop-in var(--duration) var(--ease)",
+        "fade-in": "yz-fade-in var(--duration) var(--ease)",
+        "modal-in": "yz-modal-in var(--duration) var(--ease)",
+        "rise-in": "yz-rise-in var(--duration) var(--ease)",
+        shimmer: "none",
       },
     },
   },

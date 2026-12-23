@@ -1,24 +1,19 @@
 /**
- * Rich Presence controller: translates the real Noxara/Minecraft lifecycle into the
- * activity shown on Discord. This is the ONLY module that decides what presence to
- * push — the renderer never talks to Discord directly.
+ * Decides what Discord shows. This is the only module that does; the renderer never talks to Discord.
  *
- * The lifecycle is the single source of truth:
- *   Noxara starts            -> launcher presence
- *   user launches an instance -> "Launching Minecraft"
- *   core reports game.started -> "Playing Minecraft" (elapsed timer from that moment)
- *   core reports game.exit    -> back to launcher presence
+ *   Noxara is open             -> "In the launcher"
+ *   an instance starts         -> "Minecraft 26.3 • Noxara Client", "Starting the game"
+ *   the game runs              -> the same first line, and below it where the player is
+ *   the game closed            -> back to the launcher, or to another game that still runs
  *
- * Which server the player is on is tracked LIVE from the game's own console output
- * (see parseServerConnect / isServerDisconnect), not just the `--server` launch arg.
- * That way presence is accurate no matter how the user launched: from the Servers
- * page, an instance page, or by joining a server from inside the game. When several
- * instances run at once we show the most recently started running one, so concurrent
- * sessions can't fight over the activity. Everything here is best-effort and never
- * throws: if Discord is missing, disabled, or disconnected, the controller just keeps
- * the state bookkeeping and silently skips the network calls.
+ * Where the player is comes from Noxara inside the game (it writes "@noxara at world"). A "Connecting to" line
+ * alone is only an attempt. Without Noxara in the game (Forge, old versions) the second line just says "Playing".
+ * Nothing here throws: without Discord it only keeps its lists.
  */
-import { discordRpc, type DiscordActivity } from "./discord-rpc";
+import { discordRpc, type DiscordActivity, type Place } from "./discord-rpc";
+import { rememberServerAddress } from "../../shared/privacy";
+import type { DiscordServerPrivacy } from "../../shared/types/ipc";
+import { NOXARA_SITE } from "../../shared/constants/site";
 
 /** The slice of the Discord client the controller needs — injected so tests can use a
  * fake instead of touching a real socket. */
@@ -32,6 +27,8 @@ export interface LaunchSessionInfo {
   instanceName: string;
   minecraftVersion: string;
   loader: string;
+  /** Started as Noxara Client. */
+  client?: boolean;
   /** Resolved from the `--server` game arg when the user joined a server on launch. */
   server?: string;
 }
@@ -43,23 +40,33 @@ interface RunningSession {
   startedAt: number;
 }
 
-/** Discord application asset key for the large image. Documented in the README. */
-const NOXARA_ASSET = "noxara_logo";
+const LOOK_AGAIN = 5 * 60_000;
 
 export class PresenceController {
   private enabled = false;
-  private launching: { instanceId: string; info: LaunchSessionInfo } | null = null;
+  private privacy: DiscordServerPrivacy = "domain";
+  private launching = new Map<string, LaunchSessionInfo>();
   private sessions = new Map<string, RunningSession>();
-  /** Live "currently playing on" override keyed by instance id. A `null` value means the
-   * player is explicitly back in singleplayer, which masks a launch-time `--server`. */
-  private serverOverride = new Map<string, string | null>();
+  private places = new Map<string, Place>();
+  /** The last address the game tried to reach, per instance. Only shown once the game says it is on a server. */
+  private tried = new Map<string, string>();
+  private readonly opened = Date.now();
+  private pictures = false;
+  private asked = 0;
 
-  constructor(private target: PresenceTarget = discordRpc) {}
+  constructor(private target: PresenceTarget = discordRpc, private look: () => Promise<boolean> = picturesOnline) {}
+
+  setPrivacy(privacy: DiscordServerPrivacy): void {
+    this.privacy = privacy;
+    if (privacy === "disabled") this.stop();
+    else this.refresh();
+  }
 
   /** Enables presence and immediately pushes whatever activity is correct now. */
   start(): void {
-    if (this.enabled) return;
+    if (this.enabled || this.privacy === "disabled") return;
     this.enabled = true;
+    this.asked = 0;
     this.target.setEnabled(true);
     this.refresh();
   }
@@ -73,25 +80,25 @@ export class PresenceController {
 
   /** A real launch pipeline started for an instance. */
   onLaunchStart(instanceId: string, info: LaunchSessionInfo): void {
-    this.launching = { instanceId, info };
+    if (info.server) rememberServerAddress(info.server);
+    this.launching.delete(instanceId);
+    this.launching.set(instanceId, { ...info });
     this.refresh();
   }
 
   /** The launch pipeline failed before the JVM ever came up. */
   onLaunchFailed(instanceId: string): void {
-    if (this.launching?.instanceId === instanceId) {
-      this.launching = null;
+    if (this.launching.delete(instanceId)) {
+      this.forget(instanceId);
       this.refresh();
     }
   }
 
   /** The core reported the Minecraft JVM actually started. */
   onGameStarted(instanceId: string): void {
-    const info =
-      this.launching?.instanceId === instanceId
-        ? this.launching.info
-        : this.sessions.get(instanceId)?.info;
-    if (this.launching?.instanceId === instanceId) this.launching = null;
+    if (this.sessions.has(instanceId)) return;
+    const info = this.launching.get(instanceId);
+    this.launching.delete(instanceId);
     this.sessions.set(instanceId, {
       instanceId,
       info: info ?? { instanceName: "Minecraft", minecraftVersion: "", loader: "" },
@@ -100,90 +107,85 @@ export class PresenceController {
     this.refresh();
   }
 
-  /** Game output reported the player connected to a server. `server` is the display
-   * string to show (caller resolves the saved server's name, falling back to its
-   * address). Safe to call before/after game.started — ordering doesn't matter. */
-  onServerConnected(instanceId: string, server: string): void {
-    if (!server || this.serverOverride.get(instanceId) === server) return;
-    this.serverOverride.set(instanceId, server);
+  /** The game tries to reach a server. Kept to itself until it is really there. */
+  onServerTried(instanceId: string, server: string): void {
+    if (!server) return;
+    rememberServerAddress(server);
+    this.tried.set(instanceId, server);
+  }
+
+  /** Noxara in the game said where the player is. */
+  onPlace(instanceId: string, place: Place): void {
+    if (this.places.get(instanceId) === place) return;
+    this.places.set(instanceId, place);
+    if (place !== "server") this.tried.delete(instanceId);
     this.refresh();
   }
 
-  /** Game output reported the player left the server (disconnect, or a singleplayer
-   * world loaded). Masks a launch-time `--server` so presence returns to Singleplayer. */
+  /** The connection was lost. The game shows a message for it, so the player is in the menus. */
   onServerDisconnected(instanceId: string): void {
-    if (this.serverOverride.get(instanceId) === null) return;
-    this.serverOverride.set(instanceId, null);
-    this.refresh();
+    if (this.places.get(instanceId) === "server") this.onPlace(instanceId, "menu");
   }
 
   /** Minecraft exited — return to the launcher presence (or another running session). */
   onGameExited(instanceId: string): void {
     this.sessions.delete(instanceId);
-    this.serverOverride.delete(instanceId);
-    if (this.launching?.instanceId === instanceId) this.launching = null;
+    this.forget(instanceId);
+    this.launching.delete(instanceId);
     this.refresh();
+  }
+
+  private forget(instanceId: string): void {
+    this.places.delete(instanceId);
+    this.tried.delete(instanceId);
   }
 
   private refresh(): void {
     if (!this.enabled) return;
-    const activity = this.computeActivity();
-    if (!activity) return;
-    this.target.setActivity(activity);
+    this.target.setActivity({ ...this.now(), pictures: this.pictures });
+    this.findPictures();
   }
 
-  private computeActivity(): DiscordActivity | null {
-    if (this.launching) return this.launchingActivity(this.launching);
-    const running = [...this.sessions.values()].sort((a, b) => b.startedAt - a.startedAt);
-    if (running.length > 0) return this.playingActivity(running[0]);
-    return this.launcherActivity();
+  /** Asks the website for the pictures until they are there, at most every five minutes. */
+  private findPictures(): void {
+    if (this.pictures || Date.now() - this.asked < LOOK_AGAIN) return;
+    this.asked = Date.now();
+    const later = () => { setTimeout(() => { if (this.enabled) this.findPictures(); }, LOOK_AGAIN + 1000).unref?.(); };
+    void this.look().then((yes) => { if (yes) { this.pictures = true; this.refresh(); } else later(); }, later);
   }
 
-  private launcherActivity(): DiscordActivity {
+  private now(): DiscordActivity {
+    const launch = [...this.launching.values()].pop();
+    if (launch) return { place: "starting", ...about(launch) };
+    const session = [...this.sessions.values()].pop();
+    if (!session) return { place: "launcher", start: this.opened };
     return {
-      details: "Managing Minecraft instances",
-      state: "Minecraft Launcher",
-      largeImage: NOXARA_ASSET,
-      largeText: "Noxara Launcher",
-    };
-  }
-
-  private launchingActivity(launch: { instanceId: string; info: LaunchSessionInfo }): DiscordActivity {
-    return {
-      details: "Launching Minecraft",
-      state: launch.info.instanceName,
-      largeImage: NOXARA_ASSET,
-      largeText: "Noxara Launcher",
-    };
-  }
-
-  private playingActivity(session: RunningSession): DiscordActivity {
-    const server = this.currentServer(session);
-    const activity: DiscordActivity = {
-      details: "Playing Minecraft",
-      state: server ? `Playing on ${server}` : "Singleplayer",
+      place: this.places.get(session.instanceId) ?? "game",
+      ...about(session.info),
+      server: this.tried.get(session.instanceId),
+      hideServer: this.privacy !== "domain",
       start: session.startedAt,
-      largeImage: NOXARA_ASSET,
-      largeText: "Noxara Launcher",
     };
-    return activity;
   }
+}
+/** Never the name of the instance: players write anything in there. */
+const about = (i: LaunchSessionInfo) => ({ minecraftVersion: i.minecraftVersion, loader: i.loader, client: i.client === true });
 
-  /** The server to display for a session: the live override wins (a live connect beat
-   * the launch args, an explicit null means singleplayer), otherwise the launch-time
-   * `--server` address. */
-  private currentServer(session: RunningSession): string | undefined {
-    if (this.serverOverride.has(session.instanceId)) {
-      return this.serverOverride.get(session.instanceId) ?? undefined;
-    }
-    return session.info.server;
-  }
+/** The pictures are on the website. As long as it is not online with them, Discord gets the texts only. */
+async function picturesOnline(): Promise<boolean> {
+  const res = await fetch(`${NOXARA_SITE}/discord/launcher.png`, { method: "HEAD", redirect: "error", signal: AbortSignal.timeout(8000) });
+  return res.ok && res.headers.get("content-type") === "image/png";
+}
+
+/** "@noxara at menu", "world" or "server", written by Noxara in the game. The start is checked, so a chat message can't say it. */
+export function parsePlace(line: string): Place | null {
+  return (/(?:^|\[STDOUT\]: )@noxara at (menu|world|server)\s*$/.exec(line)?.[1] as Place | undefined) ?? null;
 }
 
 export const presence = new PresenceController();
 
 /** Parses the `--server` address out of the extra game args the renderer passes on a
- * server launch (ServersPage appends `--server <address> [--port <port>]`). Returns
+ * server launch (legacy callers append `--server <address> [--port <port>]`). Returns
  * undefined when the user launched plain singleplayer. */
 export function extractServerAddress(extraGameArgs?: string[]): string | undefined {
   if (!extraGameArgs) return undefined;
