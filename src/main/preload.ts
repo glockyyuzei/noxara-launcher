@@ -86,7 +86,10 @@ const api = {
   openAdmin: (password: string) => invoke(IPC_CHANNELS.openAdmin, password),
   closeAdmin: () => invoke(IPC_CHANNELS.closeAdmin),
   adminCall: <T>(page: string, query?: Record<string, string>, body?: object) => invoke(IPC_CHANNELS.adminCall, page, query, body) as Promise<T>,
-  adminPicture: (address: string) => invoke(IPC_CHANNELS.adminPicture, address),
+  sitePicture: (address: string) => invoke(IPC_CHANNELS.sitePicture, address),
+  getWardrobe: () => invoke(IPC_CHANNELS.getWardrobe),
+  wearCloak: (id: string, on: boolean) => invoke(IPC_CHANNELS.wearCloak, id, on),
+  buyCloak: (id: string) => invoke(IPC_CHANNELS.buyCloak, id),
 
   listSecurityEvents: () => invoke(IPC_CHANNELS.listSecurityEvents),
   onSecurityEvent: (cb: (event: SecurityEvent) => void) => {

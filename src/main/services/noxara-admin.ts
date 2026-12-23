@@ -5,7 +5,7 @@
  * The key stays in this process: it is never saved, never sent to the window, and gone when the launcher closes.
  */
 import { noteChange } from "../security/log";
-import { call, SiteError, sitePicture, token } from "./noxara-account";
+import { call, SiteError, token } from "./noxara-account";
 import type { AdminDoor, AdminRole } from "../../shared/types/ipc";
 
 const PAGES = ["overview", "players", "player", "cosmetics", "team", "history"] as const;
@@ -50,6 +50,3 @@ export async function adminCall(page: string, query: Record<string, string>, bod
     throw err;
   }
 }
-
-/** A cloak picture for the window. The window itself can't load anything from the website. */
-export const adminPicture = (address: string) => sitePicture(address);

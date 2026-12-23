@@ -2,7 +2,7 @@
   "26.3": {
     "version": "0.3.0",
     "file": "noxara-26.3.jar",
-    "sha256": "d39890849ebe63e0c9f9c4c05e2fdaaf25310e008f526d1aca9b9698b097f08b",
+    "sha256": "d57d5e1774c078fc4d2498ed39804959ffc0063e5c54294d3b4f8e09b84205d5",
     "fabric": "0.20.1"
   }
 }

@@ -29,6 +29,7 @@ import StoragePage from "./pages/StoragePage";
 // keep it out of the initial bundle.
 const AdminPage = lazy(() => import("./pages/AdminPage"));
 const SkinsPage = lazy(() => import("./pages/SkinsPage"));
+const WardrobePage = lazy(() => import("./pages/WardrobePage"));
 
 export default function App() {
   const location = useLocation();
@@ -171,6 +172,7 @@ export default function App() {
               <Route path="/shaders" element={<ShadersPage />} />
               <Route path="/servers" element={<Navigate to="/" replace />} />
               <Route path="/skins" element={<SkinsPage />} />
+              <Route path="/wardrobe" element={<WardrobePage />} />
               <Route path="/downloads" element={<DownloadsPage />} />
               <Route path="/storage" element={<StoragePage />} />
               <Route path="/admin" element={<AdminPage />} />

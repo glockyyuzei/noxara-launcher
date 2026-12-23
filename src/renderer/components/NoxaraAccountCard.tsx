@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { ExternalLink, Link2, LogOut, RefreshCw } from "lucide-react";
+import { ExternalLink, Flag, Link2, LogOut, RefreshCw } from "lucide-react";
+import { Link } from "react-router-dom";
 import { useAccountStore } from "../stores/useAccountStore";
 import { useNoxaraStore } from "../stores/useNoxaraStore";
 import { toast } from "../stores/useToastStore";
@@ -47,7 +48,7 @@ export function NoxaraAccountCard() {
               {!account.canClaim ? "Confirm your email on the website to collect Astrals." : `You get ${account.today} ${account.today === 1 ? "Astral" : "Astrals"} a day, and 1 more after every 10 days in a row.`}
             </p>
             <div className="mt-4 flex flex-wrap gap-2">
-              <button disabled={busy} onClick={() => run(() => window.noxara.openNoxaraWebsite(), "Couldn't open the website")} className="yz-btn-primary"><ExternalLink size={15} /> Open wardrobe</button>
+              <Link to="/wardrobe" className="yz-btn-primary"><Flag size={15} /> Open wardrobe</Link>
               {!account.minecraft && active?.kind === "microsoft" && (
                 <button disabled={busy} onClick={() => run(async () => { set(await window.noxara.linkMinecraft()); toast.success("Minecraft linked", `${active.username} now shares its Astrals and cosmetics`); }, "Couldn't link Minecraft")} className="yz-btn-secondary"><Link2 size={15} /> Link {active.username}</button>
               )}
@@ -74,7 +75,7 @@ export function NoxaraAccountCard() {
   );
 }
 
-function NoxaraLogin({ onClose }: { onClose: () => void }) {
+export function NoxaraLogin({ onClose }: { onClose: () => void }) {
   const [info, setInfo] = useState<{ id: string; code: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const started = useRef(false), closed = useRef(false);

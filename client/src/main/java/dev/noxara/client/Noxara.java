@@ -1,5 +1,6 @@
 package dev.noxara.client;
 
+import dev.noxara.client.gfx.Cloak;
 import dev.noxara.client.gfx.Ui;
 import dev.noxara.client.mods.Mods;
 import dev.noxara.client.mods.Tweaks;
@@ -50,6 +51,7 @@ public final class Noxara implements ClientModInitializer {
         if (!CLIENT) return;
         Keybinds.tick(game);
         Players.tick(game);
+        Cloak.tick();
         if (game.player != null) Mods.tick(game);
     }
 

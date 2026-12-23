@@ -48,11 +48,17 @@ describe("Noxara in the game", () => {
     expect(createHash("sha256").update(fs.readFileSync(again)).digest("hex")).toBe(CLIENT_BUILDS["26.3"].sha256);
   });
 
-  it("adds the cloak only in the client, and starts without one when the website is away", async () => {
-    expect((await prepareClient(instance({ launch_mode: "client" })))!.jvmArgs.join(" ")).not.toContain("noxara.cloak");
-    state.cloak = { file: "/x/cloak.png", glow: false };
-    expect((await prepareClient(instance({ launch_mode: "client" })))!.jvmArgs.slice(-2)).toEqual(["-Dnoxara.cloak=/x/cloak.png", "-Dnoxara.cloakGlow=false"]);
-    expect((await prepareClient(instance()))!.jvmArgs.join(" ")).not.toContain("noxara.cloak");
+  it("tells the game where the worn cloak is written down, and keeps the last one when the website is away", async () => {
+    const args = async (more: object = {}) => (await prepareClient(instance(more)))!.jvmArgs.join(" "), folder = path.join(state.root, "client", "cloaks"), worn = path.join(folder, "worn.txt"), hash = "ab".repeat(16);
+    expect(await args({ launch_mode: "client" })).toContain(`-Dnoxara.cloaks=${folder}`);
+    expect(fs.existsSync(worn)).toBe(false);
+    state.cloak = { file: path.join(folder, `${hash}.png`), glow: false };
+    await args({ launch_mode: "client" });
+    expect(fs.readFileSync(worn, "utf8")).toBe(`${hash} 0`);
+    state.cloak = null;
+    await args({ launch_mode: "client" });
+    expect(fs.readFileSync(worn, "utf8")).toBe(`${hash} 0`);
+    expect(await args()).not.toContain("noxara.cloaks");
   });
 
   it("keeps the player's Fabric unless it is too old", async () => {

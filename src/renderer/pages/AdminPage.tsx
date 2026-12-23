@@ -198,7 +198,7 @@ function Cloth({ picture, className }: { picture: string | null; className: stri
 }
 function usePicture(address?: string) {
   const [picture, setPicture] = useState<string | null>(null);
-  useEffect(() => { let live = true; setPicture(null); if (address) void window.noxara.adminPicture(address).then((p) => { if (live) setPicture(p); }, () => undefined); return () => { live = false; }; }, [address]);
+  useEffect(() => { let live = true; setPicture(null); if (address) void window.noxara.sitePicture(address).then((p) => { if (live) setPicture(p); }, () => undefined); return () => { live = false; }; }, [address]);
   return picture;
 }
 const CloakTile = ({ cloak: c, onOpen }: { cloak: Cloak; onOpen: () => void }) => (

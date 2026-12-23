@@ -13,6 +13,7 @@ import * as instancesService from "../services/instances";
 import * as accountsService from "../services/accounts";
 import * as adminService from "../services/noxara-admin";
 import * as noxaraService from "../services/noxara-account";
+import * as wardrobeService from "../services/noxara-wardrobe";
 import * as launchService from "../services/launch";
 import * as modrinthService from "../services/modrinth";
 import * as modsService from "../services/mods";
@@ -193,7 +194,10 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
   ipcMain.handle(IPC_CHANNELS.closeAdmin, safe(() => adminService.closeAdmin()));
   ipcMain.handle(IPC_CHANNELS.adminCall, safe((_e, page: string, query?: Record<string, string>, body?: object) =>
     adminService.adminCall(check.text(page, "admin page", 20), check.object<Record<string, string>>(query ?? {}, "admin search"), body === undefined ? undefined : check.object(body, "admin change"))));
-  ipcMain.handle(IPC_CHANNELS.adminPicture, safe((_e, address: string) => adminService.adminPicture(check.text(address, "picture", 100))));
+  ipcMain.handle(IPC_CHANNELS.sitePicture, safe((_e, address: string) => noxaraService.sitePicture(check.text(address, "picture", 100))));
+  ipcMain.handle(IPC_CHANNELS.getWardrobe, safe(() => wardrobeService.getWardrobe()));
+  ipcMain.handle(IPC_CHANNELS.wearCloak, safe((_e, id: string, on: boolean) => wardrobeService.wearCloak(check.text(id, "cloak", 40), on === true)));
+  ipcMain.handle(IPC_CHANNELS.buyCloak, safe((_e, id: string) => wardrobeService.buyCloak(check.text(id, "cloak", 40))));
   ipcMain.handle(
     IPC_CHANNELS.openExternal,
     safe(async (_e, url: string) => {

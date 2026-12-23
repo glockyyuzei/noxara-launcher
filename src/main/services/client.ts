@@ -63,6 +63,17 @@ async function passFile(): Promise<string | null> {
   return file;
 }
 
+/**
+ * Writes down which cloak the player wears. The game looks at this file every second, so a change in the wardrobe
+ * shows up in a running game. Without internet the last one stays.
+ */
+export async function syncCloak(): Promise<void> {
+  const folder = path.join(home(), "cloaks"), cloak = await wornCloak(folder), file = path.join(folder, "worn.txt");
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(`${file}.new`, cloak ? `${path.basename(cloak.file, ".png")} ${cloak.glow ? 1 : 0}` : "none");
+  fs.renameSync(`${file}.new`, file);
+}
+
 type Row = { id: string; minecraft_version: string; loader: InstanceLoader; loader_version: string | null; instance_dir: string; launch_mode?: LaunchMode };
 export async function prepareClient(instance: Row, say: (text: string) => void = () => undefined): Promise<ClientLaunch | null> {
   starting.delete(instance.id);
@@ -75,8 +86,8 @@ export async function prepareClient(instance: Row, say: (text: string) => void =
   const build = CLIENT_BUILDS[instance.minecraft_version], mods = [installed(instance.minecraft_version)], more: string[] = [];
   if (mode === "client") {
     // No internet or no account only means: no cloak. It never stops the game.
-    const cloak = await wornCloak(path.join(home(), "cloaks")).catch(() => null);
-    if (cloak) more.push(`-Dnoxara.cloak=${cloak.file}`, `-Dnoxara.cloakGlow=${cloak.glow}`);
+    await syncCloak().catch(() => undefined);
+    more.push(`-Dnoxara.cloaks=${path.join(home(), "cloaks")}`);
     if (settings.noxaraPlayers === true) {
       more.push(`-Dnoxara.site=${siteOrigin()}`);
       const pass = await passFile().catch(() => null);

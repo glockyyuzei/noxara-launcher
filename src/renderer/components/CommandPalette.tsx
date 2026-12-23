@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Search, X, Boxes, Home, Settings, UserRound, Coffee, Puzzle, Package, Image, Sparkles, Download, Play, Plus, Shirt, HardDrive } from "lucide-react";
+import { Search, X, Boxes, Home, Settings, UserRound, Coffee, Puzzle, Package, Image, Sparkles, Download, Play, Plus, Shirt, Flag, HardDrive } from "lucide-react";
 import type { AccountRecord, InstanceRecord } from "@shared/types/ipc";
 import { loaderDisplayName } from "../lib/loaders";
 import { launchInstance, useLaunchStore } from "../stores/useLaunchStore";
@@ -17,6 +17,7 @@ const PAGES = [
   { to: "/resourcepacks", label: "Resource Packs", icon: Image },
   { to: "/shaders", label: "Shaders", icon: Sparkles },
   { to: "/accounts", label: "Accounts", icon: UserRound },
+  { to: "/wardrobe", label: "Wardrobe", icon: Flag },
   { to: "/skins", label: "Skins", icon: Shirt },
   { to: "/java", label: "Manage Java", icon: Coffee },
   { to: "/downloads", label: "Downloads", icon: Download },

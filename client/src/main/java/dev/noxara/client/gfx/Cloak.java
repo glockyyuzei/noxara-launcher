@@ -11,6 +11,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.entity.state.AvatarRenderState;
@@ -31,13 +33,24 @@ import net.minecraft.world.entity.Entity;
 public final class Cloak {
     private static final int ROWS = 14, FAR_ROWS = 5, MOST = 40;
     private static final Map<Path, Cloak> MADE = new HashMap<>();
-    private static final Path OWN = own();
+    private static final Path FOLDER = folder();
+    private static final Pattern WORN = Pattern.compile("([0-9a-f]{32}) ([01])");
+    /** The cloak of the player. The launcher writes down which one, and it can change while the game runs. */
+    private static volatile Path own; private static volatile boolean ownGlow; private static long written; private static int ticks;
     private final String name; private final boolean glow; private RenderType cloth, light;
 
     private Cloak(String name, boolean glow) { this.name = name; this.glow = glow; }
 
-    /** The launcher puts the cloak that the player wears in a file and gives its place with -Dnoxara.cloak. */
-    private static Path own() { String file = System.getProperty("noxara.cloak"); try { return file == null ? null : Path.of(file); } catch (java.nio.file.InvalidPathException e) { return null; } }
+    private static Path folder() { String f = System.getProperty("noxara.cloaks"); try { return f == null ? null : Path.of(f); } catch (java.nio.file.InvalidPathException e) { return null; } }
+    /** Looks once a second if another cloak was chosen in the launcher. */
+    public static void tick() { if (FOLDER != null && ticks++ % 20 == 0) Util.backgroundExecutor().execute(Cloak::look); }
+    private static synchronized void look() {
+        try {
+            Path file = FOLDER.resolve("worn.txt"); long now = Files.getLastModifiedTime(file).toMillis(); if (now == written) return;
+            Matcher m = WORN.matcher(Files.size(file) > 100 ? "" : Files.readString(file).trim()); boolean any = m.matches();
+            ownGlow = any && m.group(2).equals("1"); own = any ? FOLDER.resolve(m.group(1) + ".png") : null; written = now;
+        } catch (IOException e) { /* nothing was chosen yet */ }
+    }
 
     /** The cloak from this file, or null while it is still loading. The picture is prepared on another thread, so nothing stutters when someone walks in. */
     private static Cloak get(Path file, boolean glow, int size) {
@@ -78,7 +91,7 @@ public final class Cloak {
     /** Frees the cloaks of other players. Called when the player leaves the server. */
     public static void forget() {
         MADE.entrySet().removeIf(e -> {
-            if (e.getKey().equals(OWN)) return false;
+            if (e.getKey().equals(own)) return false;
             if (e.getValue().cloth != null) for (String s : new String[] {"", "_light"}) Minecraft.getInstance().getTextureManager().release(Ui.id(e.getValue().name + s));
             return true;
         });
@@ -90,7 +103,7 @@ public final class Cloak {
         Minecraft game = Minecraft.getInstance();
         if (!Noxara.CLIENT || game.player == null || game.level == null || state.isInvisible || !state.showCape || state.chestEquipment.has(DataComponents.GLIDER)) return false;
         boolean self = state.id == game.player.getId(); Cloak c = null;
-        if (self) c = OWN == null ? null : get(OWN, !"false".equals(System.getProperty("noxara.cloakGlow")), 2048);
+        if (self) { Path mine = own; c = mine == null ? null : get(mine, ownGlow, 2048); }
         else { Entity who = game.level.getEntity(state.id); Online.Worn worn = who == null ? null : Players.worn(who.getUUID()); if (worn != null && worn.file != null) c = get(worn.file, worn.glow, 1024); }
         if (c == null) return false;
         // Far away nobody sees the waves, so the cloak gets fewer parts and no second picture.

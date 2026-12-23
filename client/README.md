@@ -31,6 +31,8 @@ A speed mod stays out when the player already has it, or has a mod that does not
 
 ## Other players
 
+The launcher writes the worn cloak into `cloaks/worn.txt` (the name of the picture and if it glows). The game looks at that file once a second, so a change in the wardrobe shows up without a restart.
+
 When the player said yes, the game asks the Noxara website once a minute who on the server uses Noxara. They get the icon, and with an account also their cloaks. The game never gets the account token, only a pass that works for this and nothing else, for one day. The rules are in the website's `docs/launcher-api.md`.
 
 ## Keys

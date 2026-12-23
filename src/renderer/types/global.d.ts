@@ -92,7 +92,10 @@ declare global {
       openAdmin(password: string): Promise<import("@shared/types/ipc").AdminDoor>;
       closeAdmin(): Promise<void>;
       adminCall<T>(page: string, query?: Record<string, string>, body?: object): Promise<T>;
-      adminPicture(address: string): Promise<string>;
+      sitePicture(address: string): Promise<string>;
+      getWardrobe(): Promise<import("@shared/types/ipc").Wardrobe>;
+      wearCloak(id: string, on: boolean): Promise<import("@shared/types/ipc").WardrobeChange>;
+      buyCloak(id: string): Promise<import("@shared/types/ipc").WardrobeChange>;
       listSecurityEvents(): Promise<SecurityEvent[]>;
       onSecurityEvent(cb: (event: SecurityEvent) => void): () => void;
       openExternal(url: string): Promise<void>;

@@ -106,6 +106,28 @@ export interface NoxaraAccount {
   collected: number;
 }
 
+export interface WardrobeItem {
+  id: string;
+  name: string;
+  about: string;
+  price: number;
+  /** Where the website keeps the picture. The window gets it with sitePicture(). */
+  picture: string;
+  glow: boolean;
+}
+export interface Wardrobe {
+  /** null when no Noxara account is connected. */
+  account: NoxaraAccount | null;
+  items: WardrobeItem[];
+  owned: string[];
+  worn: string[];
+  /** Cosmetics that nobody can get yet. */
+  soon: { name: string; slot: string }[];
+  /** Why the account could not be read, in words for the player. */
+  problem: string | null;
+}
+export type WardrobeChange = Pick<Wardrobe, "account" | "owned" | "worn">;
+
 export interface NoxaraLoginInfo {
   id: string;
   /** What the player compares on the website. */
@@ -839,7 +861,11 @@ export interface NoxaraApi {
   openAdmin(password: string): Promise<AdminDoor>;
   closeAdmin(): Promise<void>;
   adminCall<T>(page: string, query?: Record<string, string>, body?: object): Promise<T>;
-  adminPicture(address: string): Promise<string>;
+  /** A cloak picture from the website, as a data address. */
+  sitePicture(address: string): Promise<string>;
+  getWardrobe(): Promise<Wardrobe>;
+  wearCloak(id: string, on: boolean): Promise<WardrobeChange>;
+  buyCloak(id: string): Promise<WardrobeChange>;
   listSecurityEvents(): Promise<SecurityEvent[]>;
   onSecurityEvent(cb: (event: SecurityEvent) => void): () => void;
   openExternal(url: string): Promise<void>;
@@ -1003,7 +1029,10 @@ export const IPC_CHANNELS = {
   openAdmin: "noxara:admin:open",
   closeAdmin: "noxara:admin:close",
   adminCall: "noxara:admin:call",
-  adminPicture: "noxara:admin:picture",
+  sitePicture: "noxara:site:picture",
+  getWardrobe: "noxara:wardrobe:get",
+  wearCloak: "noxara:wardrobe:wear",
+  buyCloak: "noxara:wardrobe:buy",
   openExternal: "noxara:shell:openExternal",
   refreshAccountProfile: "noxara:accounts:refreshProfile",
   launchInstance: "noxara:launch:start",

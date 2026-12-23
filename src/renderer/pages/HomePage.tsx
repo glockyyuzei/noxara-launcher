@@ -16,6 +16,7 @@ import {
   Puzzle,
   Settings2,
   Shirt,
+  Flag,
   Sparkles,
   Star,
   X,
@@ -395,6 +396,7 @@ const SHORTCUTS = [
   { to: "/resourcepacks", label: "Resource packs", icon: Image },
   { to: "/shaders", label: "Shaders", icon: Sparkles },
   { to: "/skins", label: "Skins", icon: Shirt },
+  { to: "/wardrobe", label: "Wardrobe", icon: Flag },
   { to: "/storage", label: "Storage", icon: HardDrive },
 ] as const;
 

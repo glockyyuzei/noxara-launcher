@@ -270,6 +270,12 @@ export class PlayerModel {
     }
   }
 
+  /** Hangs something on the back, for example a cloak. Its top belongs at the shoulders. */
+  hang(object: THREE.Object3D): void {
+    object.position.y = 6;
+    this.body.pivot.add(object);
+  }
+
   resetPose(): void {
     this.head.pivot.rotation.set(0, 0, 0);
     this.body.pivot.rotation.set(0, 0, 0);

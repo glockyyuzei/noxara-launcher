@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { MoreHorizontal, Pencil, UserRound } from "lucide-react";
+import { MoreHorizontal, Flag, Pencil, UserRound } from "lucide-react";
 import type { AccountSkinTexture } from "@shared/types/ipc";
 import { useAccountStore } from "../../stores/useAccountStore";
 import { useLaunchStore } from "../../stores/useLaunchStore";
@@ -114,9 +114,10 @@ export function ProfileCard() {
               <span className="yz-status-dot" aria-hidden="true" />
               {playing ? "Playing Minecraft" : "Ready to Play"}
             </span>
-            <Link to="/skins" className="yz-btn-secondary mt-1 w-full">
-              <Pencil size={14} /> Customize Skin
-            </Link>
+            <div className="mt-1 grid w-full grid-cols-2 gap-2">
+              <Link to="/skins" className="yz-btn-secondary"><Pencil size={14} /> Skin</Link>
+              <Link to="/wardrobe" className="yz-btn-secondary"><Flag size={14} className="shrink-0" /> Wardrobe</Link>
+            </div>
           </div>
         </>
       )}
