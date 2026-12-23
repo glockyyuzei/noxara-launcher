@@ -174,9 +174,9 @@ export function makeMistTexture(): THREE.CanvasTexture {
 /** The Noxara mark on a soft glow, for the arch. */
 export function makeGateTexture(): THREE.CanvasTexture {
   const shapes = [
-    [0, 75, 67, 36, 67, 264, 0, 225],
-    [80, 29, 180, 157, 180, 271, 80, 143],
-    [193, 36, 260, 75, 260, 225, 193, 264],
+    [138, 115, 325, 285, 325, 150, 304, 130, 304, 85, 366, 145, 366, 320, 345, 342, 182, 195, 182, 300, 204, 322, 204, 368, 138, 300],
+    [168, 85, 282, 182, 282, 218, 150, 103],
+    [216, 248, 332, 352, 316, 368, 216, 278],
   ];
   return canvasTexture(128, 256, (ctx) => {
     const g = ctx.createRadialGradient(64, 128, 6, 64, 128, 130);
@@ -187,7 +187,7 @@ export function makeGateTexture(): THREE.CanvasTexture {
     ctx.fillRect(0, 0, 128, 256);
     ctx.translate(64, 128);
     ctx.scale(0.3, 0.3);
-    ctx.translate(-130, -150);
+    ctx.translate(-252, -227);
     ctx.fillStyle = "#fff";
     ctx.shadowColor = "#fff";
     ctx.shadowBlur = 22;
